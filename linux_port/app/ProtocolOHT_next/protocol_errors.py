@@ -3,16 +3,33 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import traceback
 from datetime import datetime
 
 from app_paths import application_error_log_path
-from tkinter import messagebox
 
 
 _error_journal_lock = threading.Lock()
+
+# СНИЛС в формате XXX-XXX-XXX XX / XXX-XXX-XXX-XX; не трогаем короткие числа.
+_SNILS_RE = re.compile(
+    r"\b\d{3}[-\s]?\d{3}[-\s]?\d{3}[-\s]?\d{2}\b"
+)
+# Типичные подписи с ФИО в сообщениях UI.
+_FIO_LABEL_RE = re.compile(
+    r"(?im)^(\s*(?:сотрудник|фио|работник)\s*[:：]\s*).+$"
+)
+
+
+def sanitize_error_journal_text(text: str) -> str:
+    """Убрать из текста журнала СНИЛС и строки с подписью ФИО (152-ФЗ)."""
+    s = text or ""
+    s = _SNILS_RE.sub("[СНИЛС]", s)
+    s = _FIO_LABEL_RE.sub(r"\1[обезличено]", s)
+    return s
 
 
 def append_error_journal(
@@ -27,12 +44,12 @@ def append_error_journal(
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         parts = [
             "=" * 72,
-            f"[{stamp}] {title}",
-            (message or "").rstrip(),
+            f"[{stamp}] {sanitize_error_journal_text(title)}",
+            sanitize_error_journal_text(message or "").rstrip(),
         ]
         tt = (traceback_text or "").strip()
         if tt:
-            parts.append(tt)
+            parts.append(sanitize_error_journal_text(tt))
         parts.append("")
         block = "\n".join(parts) + "\n"
         with _error_journal_lock:
@@ -43,18 +60,27 @@ def append_error_journal(
         pass
 
 
-def install_app_error_logging() -> None:
-    """Вызывать один раз при старте: лог для окон ошибок и необработанных исключений."""
-    orig_showerror = messagebox.showerror
+def install_app_error_logging(*, hook_tk_messagebox: bool = True) -> None:
+    """Вызывать один раз при старте: лог для окон ошибок и необработанных исключений.
 
-    def showerror_with_journal(title=None, message=None, **kw):
-        append_error_journal(
-            str(title if title is not None else "Ошибка"),
-            str(message if message is not None else ""),
-        )
-        return orig_showerror(title, message, **kw)
+    ``hook_tk_messagebox=False`` — для Qt (без привязки к tkinter.messagebox).
+    """
+    if hook_tk_messagebox:
+        try:
+            from tkinter import messagebox
+        except ImportError:
+            messagebox = None  # type: ignore[assignment]
+        if messagebox is not None:
+            orig_showerror = messagebox.showerror
 
-    messagebox.showerror = showerror_with_journal  # type: ignore[method-assign]
+            def showerror_with_journal(title=None, message=None, **kw):
+                append_error_journal(
+                    str(title if title is not None else "Ошибка"),
+                    str(message if message is not None else ""),
+                )
+                return orig_showerror(title, message, **kw)
+
+            messagebox.showerror = showerror_with_journal  # type: ignore[method-assign]
 
     orig_excepthook = sys.__excepthook__
 

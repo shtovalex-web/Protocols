@@ -1,31 +1,55 @@
 # -*- coding: utf-8 -*-
-"""Точка входа: формирование протоколов проверки знаний по охране труда (tkinter).
+"""Точка входа ProtocolOOT.
 
-Усовершенствованный модульный код хранится в папке ProtocolOHT_next/ (protocol_ui, protocol_docx,
-protocol_journal и др.). Корневой main.py только подключает эту папку к sys.path и запускает приложение.
+Оболочка выбирается так:
+  PROTOCOL_UI=tk  — tkinter (архив archive/tk_ui, по умолчанию)
+  PROTOCOL_UI=qt  — PySide6 (ui_pyside6)
+
+Явно: ``запуск_tk.bat`` / ``запуск_qt.bat`` / ``main_qt.py``.
+Возврат tk-файлов на live-пути: ``py -3 tools/tk_ui_archive.py restore``.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent
 _NEXT = _ROOT / "ProtocolOHT_next"
-# Удаляем дубликаты порядка, затем: сначала ProtocolOHT_next, затем корень (commission_admin, employees_io…).
 for _p in (str(_ROOT), str(_NEXT)):
     while _p in sys.path:
         sys.path.remove(_p)
 sys.path.insert(0, str(_NEXT))
 sys.path.insert(1, str(_ROOT))
 
-from protocol_db import init_db
-from protocol_errors import append_error_journal, install_app_error_logging
-from protocol_paths import ensure_frozen_default_workbooks, migrate_legacy_from_data_subfolder_to_exe
-from protocol_ui import ProtocolApp
+
+def _ui_mode() -> str:
+    raw = (os.environ.get("PROTOCOL_UI") or "tk").strip().lower()
+    if raw in ("qt", "pyside", "pyside6"):
+        return "qt"
+    return "tk"
 
 
-def main() -> None:
+def main_qt() -> int:
+    from ui_pyside6.app.__main__ import main as qt_main
+
+    return int(qt_main() or 0)
+
+
+def main_tk() -> None:
+    from protocol_db import init_db
+    from protocol_errors import append_error_journal, install_app_error_logging
+    from protocol_paths import (
+        ensure_frozen_default_workbooks,
+        migrate_legacy_from_data_subfolder_to_exe,
+    )
+    from protocol_ui import ProtocolApp
+    from startup_update import prepare_startup_updates
+
+    if not prepare_startup_updates(sys.argv):
+        return
+
     migrate_legacy_from_data_subfolder_to_exe()
     ensure_frozen_default_workbooks()
     install_app_error_logging()
@@ -64,5 +88,12 @@ def main() -> None:
     app.mainloop()
 
 
+def main() -> int | None:
+    if _ui_mode() == "qt":
+        return main_qt()
+    main_tk()
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main() or 0)

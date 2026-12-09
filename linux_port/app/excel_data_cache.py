@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-Кэш в SQLite (protocols.db): справочники программ (листы B, PP, SIZ, V, снимки столбцов V_PROF).
+Кэш в SQLite (protocols.db): справочники программ (лист V, V_PROF; листы B/PP/SIZ опциональны).
 
 Снимок списка сотрудников в БД не ведётся (персональные данные); список всегда из Excel.
 При загрузке сотрудников старые строки кэша сотрудников для этого файла удаляются.
 
-Программы: листы B/PP/SIZ/V и снимки V_PROF (якоря PP/СИЗ в тексте); кэш строк V_PROF очищается при смене файла.
+Программы: лист V (ID + наименование по 2464 в столбце B) и V_PROF; при отсутствии
+листов B/PP/SIZ названия берутся с V по ID из заголовка столбца V_PROF.
 """
 
 from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -45,7 +47,8 @@ V_PROGRAM_HOURS_COL_D = 4
 V_PROGRAM_SHEET_MAX_ROWS = 2000
 
 # Увеличивайте при изменении логики кэша программ, чтобы перечитать Excel без смены mtime файла.
-PROGRAM_CATALOG_CACHE_SCHEMA = 5
+# 6: нет листов B/PP/SIZ — названия «Б»/ПП/СИЗ с листа V (столбец B по 2464) по ID из заголовка V_PROF.
+PROGRAM_CATALOG_CACHE_SCHEMA = 6
 
 _MTIME_EPS = 1e-5
 
@@ -213,7 +216,7 @@ def _file_matches_sync(path: Path, role: str) -> bool:
         return False
     mtime, size = stat
     pr = str(path.resolve())
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         row = _sync_row(conn, role)
     if row is None:
@@ -243,7 +246,7 @@ def save_employees_cache(path: Path, records: list[EmployeeRecord]) -> None:
         pr = str(Path(path).resolve())
     except OSError:
         return
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         conn.execute(
             "DELETE FROM cache_employees_snapshot WHERE file_path = ?",
@@ -273,20 +276,71 @@ def _v_program_ws(wb: Any) -> Any | None:
     return None
 
 
-def _read_b_title_from_wb(wb: Any) -> tuple[str, int | None, float | None]:
-    ws = _ws_by_name(wb, B_PROGRAM_SHEET_NAME)
+def _norm_gos_id_token(value: object) -> str:
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    try:
+        return str(int(float(s.replace(",", "."))))
+    except (TypeError, ValueError):
+        return s
+
+
+def _v_row_by_gos_id(
+    vrows: list[tuple[str, str, str, float | None]],
+    gos_id: str | int,
+) -> tuple[str, str, str, float | None] | None:
+    """Строка листа V по ID гос. реестра (столбец A)."""
+    want = _norm_gos_id_token(gos_id)
+    if not want:
+        return None
+    for row in vrows:
+        if _norm_gos_id_token(row[0]) == want:
+            return row
+    return None
+
+
+def _gos_id_from_v_prof_header_cell(wb: Any, column_one_based: int) -> int | None:
+    """Номер программы из заголовка столбца V_PROF («4 программа Б» → 4)."""
+    from programs_v_prof import _parse_program_id_from_header
+
+    ws = _ws_by_name(wb, V_PROF_SHEET_NAME)
     if ws is None:
-        return "", None, None
-    max_r = min(ws.max_row or 200, 500)
-    for r in range(2, max_r + 1):
-        v = ws.cell(row=r, column=B_PROGRAM_TITLE_COL).value
-        if v is not None and str(v).strip():
-            hv = parse_training_hours_value(ws.cell(row=r, column=B_PROGRAM_HOURS_COL).value)
-            return str(v).strip(), r, hv
+        return None
+    raw = ws.cell(row=1, column=column_one_based).value
+    header = str(raw).strip() if raw is not None else ""
+    return _parse_program_id_from_header(header)
+
+
+def _title_hours_from_v_row(
+    row: tuple[str, str, str, float | None] | None,
+) -> tuple[str, float | None]:
+    """Наименование по 2464 (столбец B листа V) и часы (D)."""
+    if row is None:
+        return "", None
+    # col_b = наименование по 2464; col_c = наименование организации (запасной)
+    title = (row[1] or "").strip() or (row[2] or "").strip()
+    return title, row[3]
+
+
+def _read_b_title_from_wb(wb: Any) -> tuple[str, int | None, float | None]:
+    """Название программы «Б»: лист B (если есть) или лист V по ID из V_PROF."""
+    ws = _ws_by_name(wb, B_PROGRAM_SHEET_NAME)
+    if ws is not None:
+        max_r = min(ws.max_row or 200, 500)
+        for r in range(2, max_r + 1):
+            v = ws.cell(row=r, column=B_PROGRAM_TITLE_COL).value
+            if v is not None and str(v).strip():
+                hv = parse_training_hours_value(
+                    ws.cell(row=r, column=B_PROGRAM_HOURS_COL).value
+                )
+                return str(v).strip(), r, hv
     return "", None, None
 
 
-def _read_sheet_table_title_row_from_wb(wb: Any, sheet_name: str) -> tuple[str, int | None, float | None]:
+def _read_sheet_table_title_row_from_wb(
+    wb: Any, sheet_name: str
+) -> tuple[str, int | None, float | None]:
     """Первая строка с названием на листе PP/SIZ (столбец 2) и часы из столбца 3 той же строки."""
     ws = _ws_by_name(wb, sheet_name)
     if ws is None:
@@ -298,6 +352,51 @@ def _read_sheet_table_title_row_from_wb(wb: Any, sheet_name: str) -> tuple[str, 
             hv = parse_training_hours_value(ws.cell(row=r, column=B_PROGRAM_HOURS_COL).value)
             return str(v).strip(), r, hv
     return "", None, None
+
+
+def _fallback_titles_from_v_prof_and_v(
+    wb: Any,
+    path: Path,
+    vrows: list[tuple[str, str, str, float | None]],
+    *,
+    b_title: str,
+    b_hours: float | None,
+    pp_title: str,
+    pp_hours: float | None,
+    siz_title: str,
+    siz_hours: float | None,
+) -> tuple[str, float | None, str, float | None, str, float | None]:
+    """
+    Если листов B/PP/SIZ нет — взять наименования с листа V (столбец B, по 2464)
+    по ID из заголовков столбцов V_PROF («4 программа Б», «1 программа по ПП», …).
+    """
+    from programs_v_prof import v_prof_layout_for_path
+
+    layout = v_prof_layout_for_path(path)
+    mapping = (
+        ("B", layout.col_b_one_based, b_title, b_hours),
+        ("PP", layout.col_pp_one_based, pp_title, pp_hours),
+        ("SIZ", layout.col_siz_one_based, siz_title, siz_hours),
+    )
+    out_b, out_bh = b_title, b_hours
+    out_pp, out_pph = pp_title, pp_hours
+    out_siz, out_sizh = siz_title, siz_hours
+    for key, col, cur_title, cur_hours in mapping:
+        if (cur_title or "").strip():
+            continue
+        gos = _gos_id_from_v_prof_header_cell(wb, col)
+        if gos is None:
+            continue
+        title, hours = _title_hours_from_v_row(_v_row_by_gos_id(vrows, gos))
+        if not title:
+            continue
+        if key == "B":
+            out_b, out_bh = title, hours if hours is not None else cur_hours
+        elif key == "PP":
+            out_pp, out_pph = title, hours if hours is not None else cur_hours
+        else:
+            out_siz, out_sizh = title, hours if hours is not None else cur_hours
+    return out_b, out_bh, out_pp, out_pph, out_siz, out_sizh
 
 
 def _read_sheet_table_title_from_wb(wb: Any, sheet_name: str) -> str:
@@ -355,9 +454,28 @@ def _rebuild_program_catalog_cache(
         layout = v_prof_layout_for_path(path)
         pp = _read_v_prof_first_in_column_from_wb(wb, layout.col_pp_one_based)
         siz = _read_v_prof_first_in_column_from_wb(wb, layout.col_siz_one_based)
-        pp_table_title, _, pp_hours = _read_sheet_table_title_row_from_wb(wb, PP_TABLE_SHEET_NAME)
-        siz_table_title, _, siz_hours = _read_sheet_table_title_row_from_wb(wb, SIZ_TABLE_SHEET_NAME)
+        pp_table_title, _, pp_hours = _read_sheet_table_title_row_from_wb(
+            wb, PP_TABLE_SHEET_NAME
+        )
+        siz_table_title, _, siz_hours = _read_sheet_table_title_row_from_wb(
+            wb, SIZ_TABLE_SHEET_NAME
+        )
         vrows = _read_v_registry_rows_from_wb(wb)
+        title, b_hours, pp_table_title, pp_hours, siz_table_title, siz_hours = (
+            _fallback_titles_from_v_prof_and_v(
+                wb,
+                path,
+                vrows,
+                b_title=title,
+                b_hours=b_hours,
+                pp_title=pp_table_title,
+                pp_hours=pp_hours,
+                siz_title=siz_table_title,
+                siz_hours=siz_hours,
+            )
+        )
+        if src_row is None and title:
+            src_row = 0
     finally:
         wb.close()
 
@@ -427,7 +545,7 @@ def ensure_program_catalog_cache(path: Path) -> None:
         return
     mtime, size = stat
     pr = str(path.resolve())
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         row = _sync_row(conn, EXCEL_SYNC_ROLE_PROGRAMS)
         if row is not None:
@@ -449,7 +567,7 @@ def get_cached_b_program_title(path: Path) -> str:
         return ""
     ensure_program_catalog_cache(path)
     pr = str(path.resolve())
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         r = conn.execute(
             "SELECT title_text FROM cache_b_program_title WHERE file_path = ?",
@@ -458,13 +576,56 @@ def get_cached_b_program_title(path: Path) -> str:
     return (r[0] or "").strip() if r else ""
 
 
+def get_cached_a_program_title(path: Path) -> str:
+    """Название программы «А»: лист A или лист V по ID из столбца «программа А» V_PROF."""
+    if not path.is_file():
+        return ""
+    ensure_program_catalog_cache(path)
+    from openpyxl import load_workbook
+    from bundle_integration import resolve_openpyxl_workbook_path
+    from programs_v_prof import v_prof_layout_for_path
+
+    layout = v_prof_layout_for_path(path)
+    if layout.col_a_one_based is None:
+        return ""
+    try:
+        wb = load_workbook(
+            resolve_openpyxl_workbook_path(path), read_only=True, data_only=True
+        )
+    except (OSError, ValueError, ImportError):
+        return ""
+    try:
+        title, _, _ = _read_sheet_table_title_row_from_wb(wb, "A")
+        if (title or "").strip():
+            return title.strip()
+        gos = _gos_id_from_v_prof_header_cell(wb, layout.col_a_one_based)
+        if gos is None:
+            # строка 2 V_PROF часто содержит полное наименование программы
+            ws = _ws_by_name(wb, V_PROF_SHEET_NAME)
+            if ws is not None:
+                raw = ws.cell(row=2, column=layout.col_a_one_based).value
+                if (
+                    raw is not None
+                    and str(raw).strip()
+                    and str(raw).strip().lower()
+                    not in {"да", "yes", "1", "+"}
+                ):
+                    return str(raw).strip()
+            return ""
+        vrows = get_cached_v_registry_rows(path)
+        title2, _ = _title_hours_from_v_row(_v_row_by_gos_id(vrows, gos))
+        return (title2 or "").strip()
+    finally:
+        wb.close()
+
+
 def get_cached_pp_table_title(path: Path) -> str:
     """Наименование блока PP в таблице протокола — с листа PP (столбец как у «Б»)."""
     if not path.is_file():
         return ""
     ensure_program_catalog_cache(path)
     pr = str(path.resolve())
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         r = conn.execute(
             "SELECT pp_title FROM cache_pp_siz_table_header WHERE file_path = ?",
@@ -479,7 +640,7 @@ def get_cached_siz_table_title(path: Path) -> str:
         return ""
     ensure_program_catalog_cache(path)
     pr = str(path.resolve())
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         r = conn.execute(
             "SELECT siz_title FROM cache_pp_siz_table_header WHERE file_path = ?",
@@ -497,7 +658,7 @@ def get_training_hours_for_program_key(path: Path | None, key: str) -> float | N
         return None
     ensure_program_catalog_cache(path)
     pr = str(path.resolve())
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         if k == "B":
             r = conn.execute(
@@ -532,7 +693,7 @@ def get_cached_v_registry_rows(path: Path) -> list[tuple[str, str, str, float | 
         return []
     ensure_program_catalog_cache(path)
     pr = str(path.resolve())
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         cur = conn.execute(
             """
@@ -574,7 +735,7 @@ def get_cached_v_prof_column(path: Path, column_one_based: int) -> str:
         finally:
             wb.close()
     pr = str(path.resolve())
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         r = conn.execute(
             """
@@ -593,7 +754,7 @@ def invalidate_program_catalog_cache_for_path(path: Path | None = None) -> None:
     Состояние синхронизации programs в excel_sync_state сбрасывается всегда.
     """
     pr = str(path.resolve()) if path is not None and path.is_file() else None
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         conn.execute(
             "DELETE FROM excel_sync_state WHERE file_role = ?",
@@ -613,7 +774,7 @@ def invalidate_program_catalog_cache_for_path(path: Path | None = None) -> None:
 def invalidate_employees_cache_for_path(path: Path) -> None:
     """Сброс снимка сотрудников (например, при смене файла вручную)."""
     pr = str(path.resolve())
-    with sqlite3.connect(_db_path()) as conn:
+    with closing(sqlite3.connect(_db_path())) as conn:
         ensure_excel_cache_tables(conn)
         conn.execute("DELETE FROM cache_employees_snapshot WHERE file_path = ?", (pr,))
         conn.execute(

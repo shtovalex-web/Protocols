@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from commission_admin import (
@@ -21,7 +22,7 @@ def init_protocols_db_file(db_path: Path) -> int:
     """Создаёт или обновляет схему SQLite; возвращает число удалённых дублей журнала."""
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS protocols (

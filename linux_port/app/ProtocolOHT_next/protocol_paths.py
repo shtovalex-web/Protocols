@@ -61,17 +61,22 @@ def programs_excel_default_path() -> Path:
 
 
 def protocols_output_dir() -> Path:
-    """Папка для сохранения протоколов PDF/DOCX; создаётся при отсутствии."""
+    """Папка для сохранения протоколов (ODT/PDF) рядом с exe/данными; создаётся при отсутствии."""
     p = application_user_dir() / PROTOCOL_OUTPUT_SUBDIR
     p.mkdir(parents=True, exist_ok=True)
     return p
 
 
 def mintrud_export_output_dir() -> Path:
-    """Папка для выгрузки Excel-шаблона Минтруда; создаётся при отсутствии."""
+    """Папка для выгрузки Excel-шаблона Минтруда рядом с exe; создаётся при отсутствии."""
     p = application_user_dir() / MINTRUD_EXPORT_SUBDIR
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def ensure_user_output_dirs() -> tuple[Path, Path]:
+    """Создать Protokol/ и Mintrud/ рядом с программой (вызов при старте и перед сохранением)."""
+    return protocols_output_dir(), mintrud_export_output_dir()
 
 
 def last_protocol_no_state_path() -> Path:
