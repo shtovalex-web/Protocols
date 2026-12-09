@@ -70,6 +70,133 @@ class TechVProgramInfo:
 EMPLOYEES_EXCEL_FILENAME = "Data_base.xlsx"
 # Справочник программ (B, V_PROF, PP, SIZ, V). Если файла нет — программы читаются из Data_base.xlsx.
 PROGRAMS_EXCEL_FILENAME = "Programs_base.xlsx"
+
+
+def _is_path_under_office_cache(path: Path) -> bool:
+    try:
+        from bundle_integration import office_cache_dir
+
+        path.resolve().relative_to(office_cache_dir().resolve())
+        return True
+    except (ValueError, OSError, ImportError):
+        return False
+
+
+def remap_qt_bundled_forms_path(path: Path) -> Path:
+    """Путь из ``ui_pyside6/Формы/`` → тот же файл в ``forms_qt/<версия>/``.
+
+    Исходный комплект форм только для поставки; рабочие чтение/запись — workdir.
+    """
+    src = Path(path)
+    try:
+        from ui_pyside6.app.services.forms_catalog import (
+            ensure_qt_forms_workdir,
+            forms_root,
+        )
+
+        src.resolve().relative_to(forms_root().resolve())
+    except (ValueError, ImportError, OSError):
+        return src
+    return ensure_qt_forms_workdir() / src.name
+
+
+def employees_workbook_writable_path(path: Path) -> Path:
+    """
+    Куда сохранять правки сотрудников.
+
+    Никогда не пишем в ``.office_cache`` (временный кэш LibreOffice из ODS).
+    Не пишем в каталог встроенных ресурсов (bundle/data) — только в каталог данных пользователя.
+    Для ``.ods``/``.xls`` — соседний ``.xlsx``; если путь уже из кэша — ``Data_base.xlsx``
+    в каталоге данных пользователя.
+    """
+    path = remap_qt_bundled_forms_path(Path(path))
+    if _is_path_under_office_cache(path):
+        from app_paths import application_user_dir
+
+        return application_user_dir() / EMPLOYEES_EXCEL_FILENAME
+    try:
+        from app_paths import application_bundle_dir, application_user_dir
+
+        bundle_root = application_bundle_dir().resolve()
+        resolved = path.resolve()
+        try:
+            resolved.relative_to(bundle_root)
+        except ValueError:
+            pass
+        else:
+            return application_user_dir() / EMPLOYEES_EXCEL_FILENAME
+    except (OSError, RuntimeError, ImportError):
+        pass
+    suf = path.suffix.lower()
+    if suf in (".xlsx", ".xlsm"):
+        return path
+    if suf in (".ods", ".xls"):
+        return path.with_suffix(".xlsx")
+    if suf:
+        return path.with_suffix(".xlsx")
+    return path.with_name(f"{path.name}.xlsx")
+
+
+def ensure_employees_workbook_for_edit(path: Path) -> Path:
+    """Рабочий ``.xlsx`` для правок: при ODS/XLS — копия содержимого, не пустой шаблон.
+
+    Если соседний xlsx есть, но беднее исходного ODS — перезаписывает из ODS.
+    Если исходник уже xlsx — он же.
+    Иначе создаёт пустой шаблон Data_base.
+    """
+    src = Path(path)
+    dest = employees_workbook_writable_path(src)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_file() and src.suffix.lower() in (".ods", ".xls"):
+        need_seed = not dest.is_file()
+        if dest.is_file():
+            n_dest = _count_employees_best_effort(dest)
+            n_src = _count_employees_best_effort(src)
+            need_seed = n_src > n_dest
+        if need_seed:
+            converted = _workbook_path_for_openpyxl(src)
+            if converted.resolve() != dest.resolve():
+                shutil.copy2(converted, dest)
+            elif not dest.is_file():
+                shutil.copy2(converted, dest)
+        return dest
+    if dest.is_file():
+        return dest
+    if src.is_file() and src.suffix.lower() in (".xlsx", ".xlsm"):
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
+        return dest if dest.is_file() else src
+    write_template_data_base_workbook(dest)
+    return dest
+
+
+def _count_employees_best_effort(path: Path) -> int:
+    """Число сотрудников для выбора источника; при ошибке чтения — ``-1``."""
+    try:
+        return len(load_employees_from_excel(path))
+    except Exception:
+        return -1
+
+
+def employees_workbook_read_path(path: Path) -> Path:
+    """Файл для чтения списка: рабочий xlsx после правок, иначе исходный путь.
+
+    Двойной комплект ODS+XLSX: если соседний ``.xlsx`` беднее ODS (типичный
+    шаблон Excel рядом с полной базой AlterOffice) — читаем ODS.
+    """
+    src = Path(path)
+    writable = employees_workbook_writable_path(src)
+    if not writable.is_file() or writable.resolve() == src.resolve():
+        return src
+    if src.suffix.lower() not in (".ods", ".xls") or not src.is_file():
+        return writable
+    n_xlsx = _count_employees_best_effort(writable)
+    n_ods = _count_employees_best_effort(src)
+    if n_ods > n_xlsx:
+        return src
+    return writable
+
+
 PROGRAM_WORKBOOK_CANONICAL_SHEETS: tuple[str, ...] = (
     "B",
     "V_PROF",
@@ -78,6 +205,13 @@ PROGRAM_WORKBOOK_CANONICAL_SHEETS: tuple[str, ...] = (
     "V",
 )
 EMPLOYEES_SHEET_NAME = "rabotnik"
+EMPLOYEES_ARCHIVE_SHEET_NAME = "rabotnik_archive"
+EMPLOYEES_ARCHIVE_SHEET_ALIASES: tuple[str, ...] = (
+    "rabotnik_archive",
+    "архив",
+    "архив сотрудников",
+    "archive",
+)
 EMPLOYEES_SHEET_ALIASES: tuple[str, ...] = (
     "rabotnik",
     "работник",
@@ -87,6 +221,16 @@ EMPLOYEES_SHEET_ALIASES: tuple[str, ...] = (
     "список сотрудников",
     "кадры",
 )
+
+
+@dataclass(frozen=True)
+class ArchivedEmployeeEntry:
+    """Строка листа архива: номер строки Excel + запись (для восстановления без повторного сопоставления)."""
+
+    row_num: int
+    record: EmployeeRecord
+    sheet_name: str = EMPLOYEES_ARCHIVE_SHEET_NAME
+
 
 COMMISSION_SHEET_NAME = "komission"
 COMMISSION_SHEET_ALIASES: tuple[str, ...] = (
@@ -125,7 +269,9 @@ def _normalize_excel_header(value: object) -> str:
 def _header_column_role(header: str) -> str | None:
     if not header:
         return None
-    # Одна колонка «Фамилия, Имя, Отчество» или ФИО (актуальная форма Data_base.xlsx).
+    # Одна колонка «Фамилия, Имя, Отчество», «Фамилия, И.» / ФИО.
+    if "фамилия" in header and "должн" not in header:
+        return "fio"
     if (
         "фио" in header
         or "ф.и.о" in header
@@ -208,9 +354,17 @@ def _detect_employee_columns(header_row: tuple[Any, ...]) -> dict[str, int]:
 
 
 def _excel_cell_str(row: tuple[Any, ...], index: int) -> str:
+    """Строка ячейки; целые float (типичный СНИЛС из Excel) без хвоста ``.0``."""
     if index >= len(row) or row[index] is None:
         return ""
-    return str(row[index]).strip()
+    v = row[index]
+    if isinstance(v, bool):
+        return str(v).strip()
+    if isinstance(v, float) and v == int(v):
+        return str(int(v))
+    if isinstance(v, int):
+        return str(v)
+    return str(v).replace("\xa0", " ").strip()
 
 
 _FIO_HEADER_PLACEHOLDERS = frozenset(
@@ -541,29 +695,34 @@ def _tech_v_column_map(header_row: tuple[Any, ...]) -> dict[str, int] | None:
     return None
 
 
-def load_all_tech_v_programs_from_excel(path: Path) -> list[TechVProgramInfo]:
-    """
-    Все строки листа Tech_V с непустым наименованием программы (сверху вниз).
-    Заголовки и столбцы — как у load_tech_v_program_from_excel.
-    """
-    try:
-        from openpyxl import load_workbook
-    except ImportError as e:
-        raise EmployeeExcelError(
-            "Не установлен пакет openpyxl. Выполните в папке проекта:\n  pip install openpyxl"
-        ) from e
+def _tech_v_sibling_fallback_paths(path: Path) -> list[Path]:
+    """Если открыт Programs_base_OT без Tech_V — брать лист из соседнего Programs_base.*."""
+    name = path.name.lower()
+    if "programs_base_ot" not in name:
+        return []
+    folder = path.parent
+    out: list[Path] = []
+    seen: set[str] = set()
+    for ext in (".ods", ".xlsx", ".xlsm"):
+        cand = folder / f"Programs_base{ext}"
+        try:
+            if not cand.is_file():
+                continue
+            key = str(cand.resolve())
+            if key == str(path.resolve()) or key in seen:
+                continue
+            seen.add(key)
+            out.append(cand)
+        except OSError:
+            continue
+    return out
 
-    if not path.is_file():
-        raise EmployeeExcelError(f"Файл программ не найден:\n{path}")
 
-    path = _workbook_path_for_openpyxl(path)
+def _load_tech_v_rows_from_workbook_path(path: Path) -> list[TechVProgramInfo]:
+    """Читает Tech_V из уже подготовленного для openpyxl пути (без sibling-fallback)."""
+    from openpyxl import load_workbook
 
-    try:
-        wb = load_workbook(path, read_only=True, data_only=True)
-    except Exception as e:
-        raise EmployeeExcelError(
-            f"Не удалось открыть файл программ:\n{path}\n\n{type(e).__name__}: {e}"
-        ) from e
+    wb = load_workbook(path, read_only=True, data_only=True)
     try:
         ws = _pick_tech_v_worksheet(wb)
         rows = [tuple(r) for r in ws.iter_rows(values_only=True)]
@@ -597,18 +756,50 @@ def load_all_tech_v_programs_from_excel(path: Path) -> list[TechVProgramInfo]:
 
         if not out:
             raise EmployeeExcelError(
-                f"На листе «{TECH_V_SHEET_NAME}» нет строки с наименованием программы (столбец программы пуст).\n{path}"
+                f"На листе «{TECH_V_SHEET_NAME}» нет строки с наименованием программы "
+                f"(столбец программы пуст).\n{path}"
             )
         return out
-    except EmployeeExcelError:
-        raise
-    except Exception as e:
-        _logger.exception("Ошибка чтения Tech_V: %s", path)
-        raise EmployeeExcelError(
-            f"Ошибка при чтении листа Tech_V:\n{path}\n\n{type(e).__name__}: {e}"
-        ) from e
     finally:
         wb.close()
+
+
+def load_all_tech_v_programs_from_excel(path: Path) -> list[TechVProgramInfo]:
+    """
+    Все строки листа Tech_V с непустым наименованием программы (сверху вниз).
+    Заголовки и столбцы — как у load_tech_v_program_from_excel.
+    Для Programs_base_OT без Tech_V — соседний Programs_base.* в той же папке.
+    """
+    try:
+        from openpyxl import load_workbook  # noqa: F401
+    except ImportError as e:
+        raise EmployeeExcelError(
+            "Не установлен пакет openpyxl. Выполните в папке проекта:\n  pip install openpyxl"
+        ) from e
+
+    if not path.is_file():
+        raise EmployeeExcelError(f"Файл программ не найден:\n{path}")
+
+    primary = _workbook_path_for_openpyxl(path)
+    candidates = [primary] + [
+        _workbook_path_for_openpyxl(p) for p in _tech_v_sibling_fallback_paths(path)
+    ]
+    last_err: EmployeeExcelError | None = None
+    for cand in candidates:
+        try:
+            return _load_tech_v_rows_from_workbook_path(cand)
+        except EmployeeExcelError as e:
+            last_err = e
+            continue
+        except Exception as e:
+            _logger.exception("Ошибка чтения Tech_V: %s", cand)
+            last_err = EmployeeExcelError(
+                f"Ошибка при чтении листа Tech_V:\n{cand}\n\n{type(e).__name__}: {e}"
+            )
+            continue
+    if last_err is not None:
+        raise last_err
+    raise EmployeeExcelError(f"Не удалось прочитать лист Tech_V:\n{path}")
 
 
 def load_tech_v_program_from_excel(path: Path) -> TechVProgramInfo:
@@ -761,12 +952,37 @@ def listbox_subdivision_header(
 def employee_unique_key(rec: EmployeeRecord) -> str:
     return "|".join(
         (
-            (rec.fio or "").strip().lower(),
-            (rec.profession or "").strip().lower(),
-            (rec.subdivision or "").strip().lower(),
-            (rec.profession2 or "").strip().lower(),
+            _norm_employee_match_part(rec.fio),
+            _norm_employee_match_part(rec.profession),
+            _norm_employee_match_part(rec.subdivision),
+            _norm_employee_match_part(rec.profession2),
         )
     )
+
+
+def employee_archive_restore_key(rec: EmployeeRecord) -> str:
+    """Ключ восстановления из архива: ФИО + должность (как в списке «Архив…»)."""
+    return "|".join(
+        (
+            _norm_employee_match_part(rec.fio),
+            _norm_employee_match_part(rec.profession),
+        )
+    )
+
+
+def employee_archive_match_key(rec: EmployeeRecord) -> str:
+    """Ключ для поиска в архиве с учётом подразделения (архивирование и пр.)."""
+    return "|".join(
+        (
+            _norm_employee_match_part(rec.fio),
+            _norm_employee_match_part(rec.profession),
+            _norm_employee_match_part(rec.subdivision),
+        )
+    )
+
+
+def _norm_employee_match_part(value: str) -> str:
+    return re.sub(r"\s+", " ", (value or "").strip().lower().replace("ё", "е"))
 
 
 def write_template_data_base_workbook(path: Path) -> None:
@@ -953,3 +1169,633 @@ def write_template_programs_workbook(path: Path) -> None:
         ]
     )
     wb.save(path)
+
+
+@dataclass
+class _EmployeeSheetColumns:
+    """Разметка листа сотрудников для записи в Excel (номера строк/столбцов — как в openpyxl)."""
+
+    header_row: int
+    cols: dict[str, int]
+    use_legacy: bool
+    col_fio: int
+    col_prof: int
+    col_sub: int
+    col_prof2: int
+    col_snils: int
+    serial_col: int
+    max_col: int
+
+
+def _detect_serial_column(header_row: tuple[Any, ...]) -> int:
+    """Только колонка «№ п/п», не Таб.№ и не СНИЛС."""
+    for j, cell in enumerate(header_row):
+        hn = _normalize_excel_header(cell)
+        if "п/п" in hn:
+            return j
+    return -1
+
+
+def _analyze_employee_worksheet(ws: Any) -> _EmployeeSheetColumns:
+    rows = list(ws.iter_rows(values_only=True))
+    if not rows:
+        header_idx = 0
+        header: tuple[Any, ...] = ()
+        cols: dict[str, int] = {}
+        use_legacy = True
+    else:
+        header_idx = _find_employee_header_row_index(rows)
+        header = tuple(rows[header_idx])
+        cols = _detect_employee_columns(header)
+        use_legacy = not ("fio" in cols or ("surname" in cols and "name" in cols))
+    header_row = header_idx + 1
+    serial_col = _detect_serial_column(header) if header else -1
+    max_col = max(len(header), 6) if header else 6
+    return _EmployeeSheetColumns(
+        header_row=header_row,
+        cols=cols,
+        use_legacy=use_legacy,
+        col_fio=0,
+        col_prof=cols.get("profession", 1) if not use_legacy else 1,
+        col_sub=cols.get("subdivision", 2) if not use_legacy else 2,
+        col_prof2=cols.get("profession2", -1) if not use_legacy else -1,
+        col_snils=cols.get("snils", -1) if not use_legacy else -1,
+        serial_col=serial_col,
+        max_col=max_col,
+    )
+
+
+def _employee_record_from_row_values(
+    tup: tuple[Any, ...],
+    layout: _EmployeeSheetColumns,
+) -> EmployeeRecord | None:
+    if layout.use_legacy:
+        fio = _excel_cell_str(tup, layout.col_fio)
+    else:
+        fio = _employee_fio_from_row(tup, layout.cols)
+    if not _is_employee_data_fio(fio):
+        return None
+    p2 = _excel_cell_str(tup, layout.col_prof2) if layout.col_prof2 >= 0 else ""
+    sn = _excel_cell_str(tup, layout.col_snils) if layout.col_snils >= 0 else ""
+    prof = _excel_cell_str(tup, layout.col_prof) if layout.col_prof >= 0 else ""
+    sub = _excel_cell_str(tup, layout.col_sub) if layout.col_sub >= 0 else ""
+    return EmployeeRecord(fio=fio, profession=prof, subdivision=sub, profession2=p2, snils=sn)
+
+
+def _employee_records_match(a: EmployeeRecord, b: EmployeeRecord) -> bool:
+    return employee_unique_key(a) == employee_unique_key(b)
+
+
+def _employee_archive_records_match(a: EmployeeRecord, b: EmployeeRecord) -> bool:
+    return employee_archive_match_key(a) == employee_archive_match_key(b)
+
+
+def _employee_archive_restore_match(a: EmployeeRecord, b: EmployeeRecord) -> bool:
+    return employee_archive_restore_key(a) == employee_archive_restore_key(b)
+
+
+def _collect_employee_rows_from_sheet(
+    ws: Any, layout: _EmployeeSheetColumns
+) -> list[tuple[int, EmployeeRecord]]:
+    """Строки сотрудников: (номер строки Excel, запись). Не опирается на ws.max_row."""
+    out: list[tuple[int, EmployeeRecord]] = []
+    for row_num, row_vals in enumerate(
+        ws.iter_rows(min_row=layout.header_row + 1, values_only=True),
+        start=layout.header_row + 1,
+    ):
+        if not row_vals:
+            continue
+        if not any(v is not None and str(v).strip() for v in row_vals):
+            continue
+        rec = _employee_record_from_row_values(tuple(row_vals), layout)
+        if rec is not None:
+            out.append((row_num, rec))
+    return out
+
+
+def _last_employee_data_row(ws: Any, layout: _EmployeeSheetColumns) -> int:
+    """Последняя строка с данными сотрудника (не ws.max_row)."""
+    rows = _collect_employee_rows_from_sheet(ws, layout)
+    if not rows:
+        return layout.header_row
+    return max(row_num for row_num, _rec in rows)
+
+
+def _append_employee_record(
+    ws: Any,
+    layout: _EmployeeSheetColumns,
+    record: EmployeeRecord,
+    *,
+    assign_serial: bool = False,
+) -> int:
+    """Добавить запись в конец таблицы; № п/п не заполняется (assign_serial=False)."""
+    new_row = _last_employee_data_row(ws, layout) + 1
+    if assign_serial and layout.serial_col >= 0:
+        serial = _next_serial_number(ws, layout)
+        if serial is not None:
+            ws.cell(row=new_row, column=layout.serial_col + 1, value=serial)
+    _write_employee_cells(ws, new_row, record, layout)
+    return new_row
+
+
+def _clear_serial_cell(ws: Any, row_num: int, layout: _EmployeeSheetColumns) -> None:
+    """Не заполняем и не сохраняем № п/п — только данные сотрудника."""
+    if layout.serial_col >= 0:
+        ws.cell(row=row_num, column=layout.serial_col + 1, value="")
+
+
+def _copy_employee_row_clear_serial(
+    ws_src: Any,
+    src_row: int,
+    ws_dst: Any,
+    dst_row: int,
+    *,
+    src_max_col: int,
+    dst_layout: _EmployeeSheetColumns,
+) -> None:
+    """Копия строки Excel с сохранением Таб.№ и прочих колонок; № п/п очищается."""
+    _copy_excel_row(ws_src, src_row, ws_dst, dst_row, src_max_col)
+    _clear_serial_cell(ws_dst, dst_row, dst_layout)
+
+
+def _write_employee_cells(
+    ws: Any,
+    row_num: int,
+    record: EmployeeRecord,
+    layout: _EmployeeSheetColumns,
+) -> None:
+    if layout.use_legacy:
+        ws.cell(row=row_num, column=layout.col_fio + 1, value=(record.fio or "").strip())
+        ws.cell(row=row_num, column=layout.col_prof + 1, value=(record.profession or "").strip())
+        ws.cell(row=row_num, column=layout.col_sub + 1, value=(record.subdivision or "").strip())
+        if layout.col_prof2 >= 0:
+            ws.cell(row=row_num, column=layout.col_prof2 + 1, value=(record.profession2 or "").strip())
+        if layout.col_snils >= 0:
+            ws.cell(row=row_num, column=layout.col_snils + 1, value=(record.snils or "").strip())
+        _clear_serial_cell(ws, row_num, layout)
+        return
+    if "fio" in layout.cols:
+        ws.cell(row=row_num, column=layout.cols["fio"] + 1, value=(record.fio or "").strip())
+    elif "surname" in layout.cols and "name" in layout.cols:
+        parts = (record.fio or "").split()
+        ws.cell(row=row_num, column=layout.cols["surname"] + 1, value=parts[0] if parts else "")
+        ws.cell(
+            row=row_num,
+            column=layout.cols["name"] + 1,
+            value=parts[1] if len(parts) > 1 else "",
+        )
+        if "patronymic" in layout.cols:
+            ws.cell(
+                row=row_num,
+                column=layout.cols["patronymic"] + 1,
+                value=parts[2] if len(parts) > 2 else "",
+            )
+    if layout.col_prof >= 0:
+        ws.cell(row=row_num, column=layout.col_prof + 1, value=(record.profession or "").strip())
+    if layout.col_sub >= 0:
+        ws.cell(row=row_num, column=layout.col_sub + 1, value=(record.subdivision or "").strip())
+    if layout.col_prof2 >= 0:
+        ws.cell(row=row_num, column=layout.col_prof2 + 1, value=(record.profession2 or "").strip())
+    if layout.col_snils >= 0:
+        ws.cell(row=row_num, column=layout.col_snils + 1, value=(record.snils or "").strip())
+    _clear_serial_cell(ws, row_num, layout)
+
+
+def _next_serial_number(ws: Any, layout: _EmployeeSheetColumns) -> int | None:
+    if layout.serial_col < 0:
+        return None
+    best = 0
+    for row in ws.iter_rows(
+        min_row=layout.header_row + 1,
+        max_row=ws.max_row or layout.header_row,
+        values_only=True,
+    ):
+        if not row:
+            continue
+        raw = row[layout.serial_col] if layout.serial_col < len(row) else None
+        try:
+            n = int(str(raw).strip())
+        except (TypeError, ValueError, AttributeError):
+            continue
+        best = max(best, n)
+    return best + 1
+
+
+def _copy_excel_row(ws_src: Any, src_row: int, ws_dst: Any, dst_row: int, max_col: int) -> None:
+    for c in range(1, max_col + 1):
+        ws_dst.cell(row=dst_row, column=c, value=ws_src.cell(row=src_row, column=c).value)
+
+
+def _backup_workbook_before_edit(path: Path, *, keep: int = 3) -> Path | None:
+    """Копия перед правкой в подпапке ``before_edit/`` (до ``keep`` версий).
+
+    Старые ``*_before_edit*`` рядом с книгой переносятся в эту папку.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return None
+    keep = max(1, int(keep))
+    backup_dir = path.parent / "before_edit"
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        backup_dir = path.parent
+
+    # Перенести legacy-копии из каталога книги в before_edit/
+    legacy_primary = path.with_name(f"{path.stem}_before_edit{path.suffix}")
+    legacy_pattern = f"{path.stem}_before_edit*{path.suffix}"
+    for legacy in sorted(path.parent.glob(legacy_pattern)):
+        if legacy.parent.resolve() == backup_dir.resolve():
+            continue
+        target = backup_dir / legacy.name
+        try:
+            if target.is_file():
+                # уже есть в папке — убрать дубль рядом с книгой
+                legacy.unlink(missing_ok=True)
+            else:
+                legacy.replace(target)
+        except OSError:
+            try:
+                shutil.copy2(legacy, target)
+                legacy.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    primary = backup_dir / f"{path.stem}_before_edit{path.suffix}"
+    slots = [primary] + [
+        backup_dir / f"{path.stem}_before_edit.{i}{path.suffix}"
+        for i in range(1, keep)
+    ]
+    # Сдвиг в сторону «старее»: slots[i-1] → slots[i]
+    for i in range(len(slots) - 1, 0, -1):
+        prev, cur = slots[i - 1], slots[i]
+        if not prev.is_file():
+            continue
+        try:
+            if cur.is_file():
+                cur.unlink()
+        except OSError:
+            pass
+        try:
+            prev.replace(cur)
+        except OSError:
+            try:
+                shutil.copy2(prev, cur)
+                prev.unlink(missing_ok=True)
+            except OSError:
+                pass
+    # Удалить версии старше keep
+    for stale in backup_dir.glob(f"{path.stem}_before_edit.*{path.suffix}"):
+        try:
+            # Data_base_before_edit.3.xlsx → index 3
+            num_part = stale.name[len(f"{path.stem}_before_edit.") : -len(path.suffix)]
+            if num_part.isdigit() and int(num_part) >= keep:
+                stale.unlink(missing_ok=True)
+        except OSError:
+            pass
+    shutil.copy2(path, primary)
+    return primary
+
+
+def _open_employees_workbook_for_edit(path: Path) -> Any:
+    try:
+        from openpyxl import load_workbook
+    except ImportError as e:
+        raise EmployeeExcelError(
+            "Не установлен пакет openpyxl. Выполните: pip install openpyxl"
+        ) from e
+    path = Path(path)
+    if not path.is_file():
+        write_template_data_base_workbook(path)
+    open_path = _workbook_path_for_openpyxl(path)
+    try:
+        # data_only=False: при сохранении не теряются формулы на других листах книги.
+        return load_workbook(open_path, read_only=False, data_only=False)
+    except PermissionError as e:
+        raise EmployeeExcelError(
+            f"Файл занят другой программой (закройте Excel и повторите):\n{path}"
+        ) from e
+    except Exception as e:
+        raise EmployeeExcelError(
+            f"Не удалось открыть файл для записи:\n{path}\n\n{type(e).__name__}: {e}"
+        ) from e
+
+
+def _find_archive_worksheet(
+    wb: Any,
+    *,
+    preferred_sheet: str = EMPLOYEES_ARCHIVE_SHEET_NAME,
+) -> tuple[Any, str] | tuple[None, None]:
+    """Лист архива сотрудников, если есть (без создания нового)."""
+    names_lower = {n.lower().strip(): n for n in wb.sheetnames}
+    for hint in (preferred_sheet,) + EMPLOYEES_ARCHIVE_SHEET_ALIASES:
+        real = names_lower.get(hint.lower().strip())
+        if real is not None:
+            return wb[real], real
+    return None, None
+
+
+def _pick_archive_worksheet(wb: Any, main_ws: Any, layout: _EmployeeSheetColumns) -> Any:
+    found, _name = _find_archive_worksheet(wb)
+    if found is not None:
+        return found
+    ws = wb.create_sheet(EMPLOYEES_ARCHIVE_SHEET_NAME)
+    for c in range(1, layout.max_col + 1):
+        ws.cell(row=1, column=c, value=main_ws.cell(row=layout.header_row, column=c).value)
+    return ws
+
+
+def _save_employees_workbook(wb: Any, path: Path) -> None:
+    path = Path(path)
+    save_path = employees_workbook_writable_path(path)
+    save_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        wb.save(save_path)
+    except PermissionError as e:
+        raise EmployeeExcelError(
+            f"Не удалось сохранить файл (закройте Excel и повторите):\n{save_path}"
+        ) from e
+    except OSError as e:
+        raise EmployeeExcelError(f"Не удалось сохранить файл:\n{save_path}\n\n{e}") from e
+
+
+def load_archived_employee_entries_from_excel(
+    path: Path,
+    *,
+    sheet_name: str = EMPLOYEES_ARCHIVE_SHEET_NAME,
+) -> list[ArchivedEmployeeEntry]:
+    """Сотрудники с листа архива с номерами строк Excel (для восстановления)."""
+    try:
+        from openpyxl import load_workbook
+    except ImportError as e:
+        raise EmployeeExcelError(
+            "Не установлен пакет openpyxl. Выполните: pip install openpyxl"
+        ) from e
+    path = Path(path)
+    if not path.is_file():
+        return []
+    open_path = _workbook_path_for_openpyxl(path)
+    wb = load_workbook(open_path, read_only=True, data_only=True)
+    try:
+        ws, real_name = _find_archive_worksheet(wb, preferred_sheet=sheet_name)
+        if ws is None or real_name is None:
+            return []
+        layout = _analyze_employee_worksheet(ws)
+        return [
+            ArchivedEmployeeEntry(row_num=row_num, record=rec, sheet_name=real_name)
+            for row_num, rec in _collect_employee_rows_from_sheet(ws, layout)
+        ]
+    finally:
+        wb.close()
+
+
+def load_archived_employees_from_excel(
+    path: Path,
+    *,
+    sheet_name: str = EMPLOYEES_ARCHIVE_SHEET_NAME,
+) -> list[EmployeeRecord]:
+    """Сотрудники с листа архива (rabotnik_archive)."""
+    return [e.record for e in load_archived_employee_entries_from_excel(path, sheet_name=sheet_name)]
+
+
+def employee_rows_for_excel_add(record: EmployeeRecord) -> list[EmployeeRecord]:
+    """
+    Строки для записи в Data_base: при совмещаемой профессии — две строки
+    (основная должность и совмещение), как при формировании блока «Б» протокола.
+    """
+    fio = (record.fio or "").strip()
+    sub = (record.subdivision or "").strip()
+    sn = (record.snils or "").strip()
+    main = (record.profession or "").strip()
+    extra = (record.profession2 or "").strip()
+    if not extra or _norm_employee_sort_str(extra) == _norm_employee_sort_str(main):
+        return [
+            EmployeeRecord(
+                fio=fio,
+                profession=main,
+                subdivision=sub,
+                profession2="",
+                snils=sn,
+            )
+        ]
+    return [
+        EmployeeRecord(
+            fio=fio,
+            profession=main,
+            subdivision=sub,
+            profession2="",
+            snils=sn,
+        ),
+        EmployeeRecord(
+            fio=fio,
+            profession=extra,
+            subdivision=sub,
+            profession2="",
+            snils=sn,
+        ),
+    ]
+
+
+def add_employee_to_excel(
+    path: Path,
+    record: EmployeeRecord,
+    *,
+    backup: bool = True,
+) -> int:
+    """Добавить строки сотрудника на лист rabotnik; при profession2 — две строки. Возвращает число добавленных строк."""
+    fio = (record.fio or "").strip()
+    if not fio:
+        raise EmployeeExcelError("ФИО сотрудника не может быть пустым.")
+    rows_to_add = employee_rows_for_excel_add(record)
+    path = Path(path)
+    if backup and path.is_file():
+        _backup_workbook_before_edit(path)
+    wb = _open_employees_workbook_for_edit(path)
+    try:
+        ws = _pick_employee_worksheet(wb, EMPLOYEES_SHEET_NAME)
+        layout = _analyze_employee_worksheet(ws)
+        if layout.header_row == 1 and (ws.max_row or 0) <= 1 and not layout.cols:
+            wb.close()
+            write_template_data_base_workbook(path)
+            wb = _open_employees_workbook_for_edit(path)
+            ws = _pick_employee_worksheet(wb, EMPLOYEES_SHEET_NAME)
+            layout = _analyze_employee_worksheet(ws)
+        for rec in rows_to_add:
+            _append_employee_record(ws, layout, rec, assign_serial=False)
+        _save_employees_workbook(wb, path)
+    finally:
+        wb.close()
+    return len(rows_to_add)
+
+
+def archive_employees_in_excel(
+    path: Path,
+    records: list[EmployeeRecord],
+    *,
+    backup: bool = True,
+) -> int:
+    """Перенести сотрудников с листа rabotnik на лист rabotnik_archive."""
+    if not records:
+        return 0
+    path = Path(path)
+    if backup and path.is_file():
+        _backup_workbook_before_edit(path)
+    wb = _open_employees_workbook_for_edit(path)
+    moved = 0
+    try:
+        ws = _pick_employee_worksheet(wb, EMPLOYEES_SHEET_NAME)
+        layout = _analyze_employee_worksheet(ws)
+        archive_ws = _pick_archive_worksheet(wb, ws, layout)
+        targets = list(records)
+        main_rows = _collect_employee_rows_from_sheet(ws, layout)
+        for row_num, rec in reversed(main_rows):
+            if not targets:
+                break
+            match_idx = next(
+                (i for i, t in enumerate(targets) if _employee_archive_records_match(t, rec)),
+                None,
+            )
+            if match_idx is None:
+                continue
+            targets.pop(match_idx)
+            archive_layout = _analyze_employee_worksheet(archive_ws)
+            dst_row = _last_employee_data_row(archive_ws, archive_layout) + 1
+            _copy_employee_row_clear_serial(
+                ws,
+                row_num,
+                archive_ws,
+                dst_row,
+                src_max_col=layout.max_col,
+                dst_layout=archive_layout,
+            )
+            ws.delete_rows(row_num, 1)
+            moved += 1
+        if moved == 0:
+            raise EmployeeExcelError(
+                "Не найдены выбранные сотрудники в файле Excel (возможно, список устарел — "
+                "нажмите «Обновить базы с диска»)."
+            )
+        # Частичный перенос допустим: вызывающий код сравнивает returned с len(records).
+        _save_employees_workbook(wb, path)
+    finally:
+        wb.close()
+    return moved
+
+
+def restore_archived_employee_entries(
+    path: Path,
+    entries: list[ArchivedEmployeeEntry],
+    *,
+    backup: bool = True,
+) -> int:
+    """Вернуть на rabotnik строки архива по номерам строк Excel (как в диалоге «Архив…»)."""
+    if not entries:
+        return 0
+    path = Path(path)
+    if backup and path.is_file():
+        _backup_workbook_before_edit(path)
+    wb = _open_employees_workbook_for_edit(path)
+    restored = 0
+    try:
+        ws = _pick_employee_worksheet(wb, EMPLOYEES_SHEET_NAME)
+        main_layout = _analyze_employee_worksheet(ws)
+        by_sheet: dict[str, list[ArchivedEmployeeEntry]] = {}
+        for entry in entries:
+            by_sheet.setdefault(entry.sheet_name, []).append(entry)
+        for sheet_name, sheet_entries in by_sheet.items():
+            archive_ws, real_name = _find_archive_worksheet(wb, preferred_sheet=sheet_name)
+            if archive_ws is None or real_name is None:
+                continue
+            archive_layout = _analyze_employee_worksheet(archive_ws)
+            for entry in sorted(sheet_entries, key=lambda e: e.row_num, reverse=True):
+                row_num = entry.row_num
+                if row_num <= archive_layout.header_row:
+                    continue
+                row_vals = next(
+                    archive_ws.iter_rows(min_row=row_num, max_row=row_num, values_only=True),
+                    None,
+                )
+                if not row_vals:
+                    continue
+                if _employee_record_from_row_values(tuple(row_vals), archive_layout) is None:
+                    continue
+                dst_row = _last_employee_data_row(ws, main_layout) + 1
+                _copy_employee_row_clear_serial(
+                    archive_ws,
+                    row_num,
+                    ws,
+                    dst_row,
+                    src_max_col=archive_layout.max_col,
+                    dst_layout=main_layout,
+                )
+                archive_ws.delete_rows(row_num, 1)
+                restored += 1
+        if restored == 0:
+            raise EmployeeExcelError("Не найдены выбранные записи в листе архива.")
+        _save_employees_workbook(wb, path)
+    finally:
+        wb.close()
+    return restored
+
+
+def restore_employees_from_archive(
+    path: Path,
+    records: list[EmployeeRecord],
+    *,
+    backup: bool = True,
+) -> int:
+    """Вернуть сотрудников с листа архива на rabotnik (сопоставление: ФИО + должность)."""
+    if not records:
+        return 0
+    path = Path(path)
+    if backup and path.is_file():
+        _backup_workbook_before_edit(path)
+    wb = _open_employees_workbook_for_edit(path)
+    restored = 0
+    try:
+        ws = _pick_employee_worksheet(wb, EMPLOYEES_SHEET_NAME)
+        main_layout = _analyze_employee_worksheet(ws)
+        archive_ws, _archive_name = _find_archive_worksheet(wb)
+        if archive_ws is None:
+            raise EmployeeExcelError("Лист архива не найден (rabotnik_archive).")
+        archive_layout = _analyze_employee_worksheet(archive_ws)
+        targets = list(records)
+        archive_rows = _collect_employee_rows_from_sheet(archive_ws, archive_layout)
+        to_restore: list[tuple[int, EmployeeRecord]] = []
+        for row_num, rec in archive_rows:
+            if not targets:
+                break
+            match_idx = next(
+                (i for i, t in enumerate(targets) if _employee_archive_restore_match(t, rec)),
+                None,
+            )
+            if match_idx is None:
+                continue
+            targets.pop(match_idx)
+            to_restore.append((row_num, rec))
+        if not to_restore:
+            raise EmployeeExcelError(
+                "Не найдены выбранные записи в листе архива (ФИО и должность)."
+            )
+        if targets:
+            raise EmployeeExcelError(
+                f"Не все выбранные записи найдены в архиве "
+                f"(не найдено: {len(targets)} из {len(records)})."
+            )
+        for row_num, _rec in sorted(to_restore, key=lambda item: item[0], reverse=True):
+            dst_row = _last_employee_data_row(ws, main_layout) + 1
+            _copy_employee_row_clear_serial(
+                archive_ws,
+                row_num,
+                ws,
+                dst_row,
+                src_max_col=archive_layout.max_col,
+                dst_layout=main_layout,
+            )
+            archive_ws.delete_rows(row_num, 1)
+            restored += 1
+        _save_employees_workbook(wb, path)
+    finally:
+        wb.close()
+    return restored
+

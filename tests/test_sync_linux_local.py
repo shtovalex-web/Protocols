@@ -33,8 +33,11 @@ class TestLinuxSyncPaths(unittest.TestCase):
     def test_tests_do_not_affect_linux(self) -> None:
         self.assertFalse(path_affects_linux_app("tests/test_ui_theme.py"))
 
-    def test_linux_app_copy_ignored(self) -> None:
-        self.assertFalse(path_affects_linux_app("linux_port/app/main.py"))
+    def test_desktop_updater_affects_linux(self) -> None:
+        self.assertTrue(path_affects_linux_app("desktop_updater/startup.py"))
+        self.assertTrue(path_affects_linux_app("desktop_updater/__init__.py"))
+        self.assertTrue(path_affects_linux_app("main_qt.py"))
+        self.assertTrue(path_affects_linux_app("ui_pyside6/app/__main__.py"))
 
 
 if __name__ == "__main__":

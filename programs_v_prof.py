@@ -2,9 +2,11 @@
 """
 Лист V_PROF в Programs_base.xlsx: поддержка старого и нового формата.
 
-Старый: A — профессия; B/ПП/СИЗ — полный текст; столбцы 5+ — тексты программ «В».
-Новый: A — профессия; B — ПП, C — СИЗ, D — «Б»; столбцы с номерами 6,7,… — «Да»;
-       шапка протокола «В» — лист V столбец C; таблица и Минтруд «В» — лист V столбец B.
+Старый: A — профессия; далее ПП/СИЗ/«Б» и столбцы «В».
+Матрица: профессия; ПП, СИЗ, «Б»; столбцы с номерами 6,7,… — «Да».
+OT: после СИЗ может быть «3 программа А», затем «4 программа Б».
+С участками: слева функциональное подразделение, далее профессия и матрица.
+Шапка протокола «В» — лист V столбец C; таблица и Минтруд «В» — лист V столбец B.
 """
 
 from __future__ import annotations
@@ -48,10 +50,15 @@ class VProfLayout:
     col_siz: int
     v_marker_columns: tuple[tuple[int, int], ...]  # (0-based col, program_id)
     last_col: int
+    col_a: int | None = None  # «3 программа А», если есть в шапке
 
     @property
     def col_b_one_based(self) -> int:
         return self.col_b + 1
+
+    @property
+    def col_a_one_based(self) -> int | None:
+        return None if self.col_a is None else self.col_a + 1
 
     @property
     def col_pp_one_based(self) -> int:
@@ -111,59 +118,140 @@ def _is_yes_marker(value: object) -> bool:
     return s in ("✓", "v", "√")
 
 
+def _detect_profession_column(header: tuple[Any, ...]) -> int:
+    """Индекс столбца профессии (0-based); учитывает колонку «функциональное подразделение» слева."""
+    for j, cell in enumerate(header):
+        hn = _normalize_header(cell)
+        if not hn:
+            continue
+        if "професс" in hn or hn in {"должность", "должности"}:
+            return j
+    return 0
+
+
+def _is_header_program_a(hn: str) -> bool:
+    """Заголовок столбца программы «А» (не путать с ID вроде «6»)."""
+    if not hn:
+        return False
+    if hn in {"а", "a"}:
+        return True
+    if "программа а" in hn or hn.endswith(" а"):
+        return True
+    return bool(re.search(r"программ.*\bа\b", hn))
+
+
+def _is_header_program_b(hn: str) -> bool:
+    """Заголовок столбца программы «Б»."""
+    if not hn:
+        return False
+    if hn in {"б", "b"}:
+        return True
+    if "программа б" in hn or hn.endswith(" б"):
+        return True
+    return bool(re.search(r"(^|\s)б(\s|$)|программ.*\bб\b", hn))
+
+
 def _detect_layout_from_header(header: tuple[Any, ...]) -> VProfLayout:
     cols = len(header)
-    col_pp = 1
-    col_siz = 2
-    col_b = 3
+    col_profession = _detect_profession_column(header)
+    # по умолчанию сразу справа от профессии: ПП, СИЗ, Б
+    col_pp = col_profession + 1
+    col_siz = col_profession + 2
+    col_a: int | None = None
+    col_b = col_profession + 3
     fmt: Literal["legacy", "matrix"] = "legacy"
     v_markers: list[tuple[int, int]] = []
 
-    h1 = _normalize_header(header[1]) if cols > 1 else ""
-    h2 = _normalize_header(header[2]) if cols > 2 else ""
+    h_after_1 = (
+        _normalize_header(header[col_profession + 1])
+        if cols > col_profession + 1
+        else ""
+    )
+    h_after_2 = (
+        _normalize_header(header[col_profession + 2])
+        if cols > col_profession + 2
+        else ""
+    )
 
-    if ("пп" in h1 or "первой помощ" in h1) and (
-        "сиз" in h2 or "средств" in h2 and "защит" in h2
+    if ("пп" in h_after_1 or "первой помощ" in h_after_1) and (
+        "сиз" in h_after_2 or ("средств" in h_after_2 and "защит" in h_after_2)
     ):
         fmt = "matrix"
-        col_pp, col_siz, col_b = 1, 2, 3
-    elif h1 in ("б", "b") or "программа б" in h1 or h1.endswith(" б"):
-        fmt = "legacy"
-        col_b, col_pp, col_siz = 1, 2, 3
-    else:
-        for j in range(1, cols):
+        col_pp, col_siz = col_profession + 1, col_profession + 2
+        # OT: «3 программа А» между СИЗ и «Б» — не принимать А за Б
+        col_b = col_profession + 3
+        for j in range(col_profession + 3, cols):
             hn = _normalize_header(header[j])
             if not hn:
                 continue
-            if "пп" in hn and "программ" in hn:
+            if _is_header_program_a(hn):
+                col_a = j
+                continue
+            if _is_header_program_b(hn):
+                col_b = j
+                break
+            # дошли до столбцов «В» (6, 7, …) без явного «Б»
+            if _parse_program_id_from_header(hn) is not None:
+                break
+    elif _is_header_program_b(h_after_1):
+        fmt = "legacy"
+        col_b, col_pp, col_siz = (
+            col_profession + 1,
+            col_profession + 2,
+            col_profession + 3,
+        )
+    else:
+        for j in range(col_profession + 1, cols):
+            hn = _normalize_header(header[j])
+            if not hn:
+                continue
+            if ("пп" in hn and "программ" in hn) or (
+                "пп" in hn and "первой помощ" in hn
+            ):
                 col_pp = j
-            elif "сиз" in hn and "программ" in hn:
+            elif "сиз" in hn and (
+                "программ" in hn or ("средств" in hn and "защит" in hn)
+            ):
                 col_siz = j
-            elif re.search(r"(^|\s)б(\s|$)|программ.*\bб\b", hn):
+            elif _is_header_program_a(hn):
+                col_a = j
+            elif _is_header_program_b(hn):
                 col_b = j
 
-    for j in range(4, cols):
+    reserved = {col_profession, col_b, col_pp, col_siz}
+    if col_a is not None:
+        reserved.add(col_a)
+    scan_from = max(col_profession + 1, 0)
+    for j in range(scan_from, cols):
+        if j in reserved:
+            continue
         pid = _parse_program_id_from_header(_normalize_header(header[j]))
         if pid is not None:
             v_markers.append((j, pid))
             fmt = "matrix"
 
-    if not v_markers and cols > 4:
+    if not v_markers and cols > col_profession + 4:
         fmt = "legacy"
-        for j in range(4, cols):
-            v_markers.append((j, j - 3))
+        start_v = (col_a + 1) if col_a is not None else (col_b + 1)
+        for j in range(max(start_v, col_profession + 4), cols):
+            if j in reserved:
+                continue
+            v_markers.append((j, j - col_profession - 3))
 
     last_col = max((c for c, _ in v_markers), default=cols - 1)
-    last_col = max(last_col, col_b, col_pp, col_siz)
+    last_col = max(last_col, col_b, col_pp, col_siz, col_profession)
+    if col_a is not None:
+        last_col = max(last_col, col_a)
 
     return VProfLayout(
         format=fmt,
-        col_profession=0,
+        col_profession=col_profession,
         col_b=col_b,
         col_pp=col_pp,
         col_siz=col_siz,
         v_marker_columns=tuple(v_markers),
         last_col=last_col,
+        col_a=col_a,
     )
 
 
@@ -372,14 +460,14 @@ def _v_prof_row_matches_loose(prof: str, profession: str) -> bool:
 def _load_v_prof_profession_rows(
     path_str: str, mtime_ns: int
 ) -> tuple[tuple[str, tuple[Any, ...]], ...]:
-    """Все строки V_PROF: (профессия из A, полная строка)."""
+    """Все строки V_PROF: (профессия по layout.col_profession, полная строка)."""
     _ = mtime_ns
     from openpyxl import load_workbook
     from bundle_integration import resolve_openpyxl_workbook_path
 
     path = Path(path_str)
     layout = v_prof_layout_for_path(path)
-    max_col = layout.last_col + 1
+    max_col = max(layout.last_col + 1, layout.col_profession + 1)
     wb = load_workbook(resolve_openpyxl_workbook_path(path), read_only=True, data_only=True)
     try:
         names = {n.lower(): n for n in wb.sheetnames}
@@ -395,9 +483,12 @@ def _load_v_prof_profession_rows(
             max_col=max_col,
             values_only=True,
         ):
-            if not row or row[0] is None:
+            if not row or layout.col_profession >= len(row):
                 continue
-            prof = str(row[0]).strip()
+            raw_prof = row[layout.col_profession]
+            if raw_prof is None:
+                continue
+            prof = str(raw_prof).strip()
             if not prof:
                 continue
             key = norm_profession_key(prof)
@@ -510,10 +601,14 @@ def match_profession_in_v_prof(
     pr = (profession or "").strip()
     if not pr or not path.is_file():
         return None
+    layout = v_prof_layout_for_path(path)
     row = select_row_fn(path, pr)
-    if not row or not row[0]:
+    if not row or layout.col_profession >= len(row):
         return None
-    matched = str(row[0]).strip()
+    raw = row[layout.col_profession]
+    if raw is None or not str(raw).strip():
+        return None
+    matched = str(raw).strip()
     target = norm_profession_key(pr)
     matched_n = norm_profession_key(matched)
     score = 0
@@ -523,7 +618,6 @@ def match_profession_in_v_prof(
         score = 2
     else:
         score = 1
-    layout = v_prof_layout_for_path(path)
     return VProfProfessionMatch(
         profession_input=pr,
         profession_matched=matched,

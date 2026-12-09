@@ -7,6 +7,7 @@ import csv
 import json
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -82,9 +83,9 @@ def save_protocol(
     *,
     protocol_kind: str = PROTOCOL_JOURNAL_KIND_OT,
 ) -> int:
-    """Сохранить запись журнала; при том же №/дате/виде — обновить, не дублировать."""
+    """Сохранить запись журнала; при том же №/дате/виде/должности/ФИО — обновить, не дублировать."""
     kind = (protocol_kind or PROTOCOL_JOURNAL_KIND_OT).strip() or PROTOCOL_JOURNAL_KIND_OT
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         existing_id = _find_protocol_journal_id_for_update(
             conn,
             protocol_kind=kind,
@@ -124,10 +125,11 @@ def _find_protocol_journal_id_for_update(
     export_meta_json: str | None,
     fio: str,
 ) -> int | None:
-    """Ключ перезаписи: вид + дата + № протокола из meta; иначе вид + дата + ФИО."""
+    """Ключ перезаписи: вид + дата + № протокола + должность + ФИО; иначе вид + дата + ФИО."""
     kind = (protocol_kind or PROTOCOL_JOURNAL_KIND_OT).strip() or PROTOCOL_JOURNAL_KIND_OT
     date_s = (date or "").strip()
     pn = export_meta_protocol_no(export_meta_json)
+    nf = _norm_fio_journal_key(fio)
     if kind == PROTOCOL_JOURNAL_KIND_TECH:
         cur = conn.execute(
             """
@@ -146,10 +148,16 @@ def _find_protocol_journal_id_for_update(
         )
     rows = cur.fetchall()
     if pn:
-        for rid, _fio, meta in rows:
-            if export_meta_protocol_no(meta) == pn:
+        pos_key = export_meta_journal_position_key(export_meta_json, fio)
+        for rid, row_fio, meta in rows:
+            if export_meta_protocol_no(meta) != pn:
+                continue
+            if nf and _norm_fio_journal_key(row_fio or "") != nf:
+                continue
+            existing_pos = export_meta_journal_position_key(meta, row_fio or "")
+            if existing_pos == pos_key:
                 return int(rid)
-    nf = _norm_fio_journal_key(fio)
+        return None
     if nf:
         for rid, row_fio, _meta in rows:
             if _norm_fio_journal_key(row_fio or "") == nf:
@@ -163,7 +171,12 @@ def _journal_row_dedupe_key(record: dict[str, Any]) -> tuple[str, str, str]:
     date_s = (record.get("date") or "").strip()
     pn = export_meta_protocol_no(record.get("export_meta_json"))
     if pn:
-        return (kind, date_s, f"no:{pn.casefold()}")
+        pos = export_meta_journal_position_key(
+            record.get("export_meta_json"),
+            record.get("fio") or "",
+        )
+        nf = _norm_fio_journal_key(record.get("fio") or "")
+        return (kind, date_s, f"no:{pn.casefold()}:{pos}:{nf}")
     nf = _norm_fio_journal_key(record.get("fio") or "")
     return (kind, date_s, f"fio:{nf}")
 
@@ -193,7 +206,7 @@ def get_protocols_journal_display(protocol_kind: str | None = None) -> list[dict
 def purge_duplicate_protocol_journal_rows(db_path: Path | None = None) -> int:
     """Удалить из БД старые дубликаты журнала, оставив запись с наибольшим id."""
     path = db_path if db_path is not None else database_path()
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute(
             "SELECT id, fio, date, export_meta_json, protocol_kind FROM protocols"
@@ -217,7 +230,7 @@ def purge_duplicate_protocol_journal_rows(db_path: Path | None = None) -> int:
 
 
 def get_all_protocols(protocol_kind: str | None = None) -> list[dict[str, Any]]:
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         conn.row_factory = sqlite3.Row
         if protocol_kind == PROTOCOL_JOURNAL_KIND_TECH:
             cur = conn.execute(
@@ -255,7 +268,7 @@ def clear_protocol_journal(protocol_kind: str | None = None) -> int:
     Удаляет строки журнала protocols.
     protocol_kind None — все записи; OT — только охрана труда (и старые без вида); TECH — только тех. протоколы.
     """
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         if protocol_kind == PROTOCOL_JOURNAL_KIND_TECH:
             conn.execute(
                 "DELETE FROM protocols WHERE protocol_kind = ?",
@@ -288,6 +301,57 @@ def export_meta_protocol_no(meta_json: str | None) -> str:
         return (v if isinstance(v, str) else str(v or "")).strip()
     except (json.JSONDecodeError, TypeError, AttributeError):
         return ""
+
+
+def _norm_position_journal_key(s: str) -> str:
+    t = (s or "").strip().lower().replace("ё", "е")
+    return re.sub(r"\s+", " ", t)
+
+
+def export_meta_journal_position_key(
+    meta_json: str | None,
+    fio: str = "",
+) -> str:
+    """Основная должность протокола для ключа upsert (титул / совмещения)."""
+    if not meta_json:
+        return ""
+    try:
+        d = json.loads(meta_json)
+    except (json.JSONDecodeError, TypeError):
+        return ""
+    if not isinstance(d, dict):
+        return ""
+
+    fs = str(d.get("face_sheet_profession") or "").strip()
+    if fs:
+        return _norm_position_journal_key(fs)
+
+    main_raw = d.get("v_prof_main_by_fio")
+    if isinstance(main_raw, dict) and main_raw:
+        fio_key = _norm_fio_journal_key(fio)
+        for k, v in main_raw.items():
+            if _norm_fio_journal_key(str(k)) == fio_key:
+                mv = str(v or "").strip()
+                if mv:
+                    return _norm_position_journal_key(mv)
+        if not fio_key and len(main_raw) == 1:
+            only = next(iter(main_raw.values()))
+            if str(only or "").strip():
+                return _norm_position_journal_key(str(only))
+
+    persons_raw = d.get("persons_raw")
+    if isinstance(persons_raw, list):
+        fio_key = _norm_fio_journal_key(fio)
+        for item in persons_raw:
+            if not isinstance(item, dict):
+                continue
+            item_fio = _norm_fio_journal_key(str(item.get("fio") or ""))
+            if fio_key and item_fio != fio_key:
+                continue
+            pr = str(item.get("profession") or "").strip()
+            if pr:
+                return _norm_position_journal_key(pr)
+    return ""
 
 
 def journal_kind_label(protocol_kind: str | None) -> str:
@@ -488,7 +552,7 @@ def fetch_protocol_journal_rows_by_date(
 ) -> list[dict[str, Any]]:
     ds = (date_str or "").strip()
     kind = (journal_kind or PROTOCOL_JOURNAL_KIND_OT).strip() or PROTOCOL_JOURNAL_KIND_OT
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         conn.row_factory = sqlite3.Row
         if kind == PROTOCOL_JOURNAL_KIND_TECH:
             cur = conn.execute(
@@ -509,7 +573,7 @@ def fetch_protocol_journal_rows_by_date(
 def delete_protocol_journal_rows_by_ids(ids: list[int]) -> int:
     if not ids:
         return 0
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         # Плейсхолдеры только «?»; сами id передаются отдельно (не SQL-инъекция).
         ph = ",".join("?" * len(ids))
         conn.execute("DELETE FROM protocols WHERE id IN (" + ph + ")", ids)  # nosec B608

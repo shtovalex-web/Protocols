@@ -1,0 +1,27 @@
+{
+  "latest_version": "1.5.2",
+  "released": "2026-06-09",
+  "mandatory": false,
+  "windows": {
+    "relative_path": "ProtocolOOT.exe",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "size": 1
+  },
+  "changes_short": [
+    "Обновление программы и комплекта data/"
+  ],
+  "data_files": [
+    {
+      "relative_path": "data/default_protocol.docx",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size": 1,
+      "policy": "replace"
+    },
+    {
+      "relative_path": "data/FAQ.txt",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size": 1,
+      "policy": "replace"
+    }
+  ]
+}

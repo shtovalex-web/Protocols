@@ -1,0 +1,56 @@
+{
+  "description": "Tk UI modules archived from live tree; shims remain at original paths.",
+  "modules_dir": "archive/tk_ui/modules",
+  "entries": [
+    {
+      "id": "protocol_ui",
+      "live": "ProtocolOHT_next/protocol_ui.py",
+      "archived": "archive/tk_ui/modules/protocol_ui.py"
+    },
+    {
+      "id": "employee_editor_dialog",
+      "live": "ProtocolOHT_next/employee_editor_dialog.py",
+      "archived": "archive/tk_ui/modules/employee_editor_dialog.py"
+    },
+    {
+      "id": "changelog_dialog",
+      "live": "ProtocolOHT_next/changelog_dialog.py",
+      "archived": "archive/tk_ui/modules/changelog_dialog.py"
+    },
+    {
+      "id": "ui_widgets",
+      "live": "ProtocolOHT_next/ui_widgets.py",
+      "archived": "archive/tk_ui/modules/ui_widgets.py"
+    },
+    {
+      "id": "ui_theme",
+      "live": "ProtocolOHT_next/ui_theme.py",
+      "archived": "archive/tk_ui/modules/ui_theme.py"
+    },
+    {
+      "id": "protocol_app_info",
+      "live": "ProtocolOHT_next/protocol_app_info.py",
+      "archived": "archive/tk_ui/modules/protocol_app_info.py"
+    },
+    {
+      "id": "commission_admin_ui",
+      "live": "commission_admin_ui.py",
+      "archived": "archive/tk_ui/modules/commission_admin_ui.py"
+    },
+    {
+      "id": "clipboard_ui",
+      "live": "clipboard_ui.py",
+      "archived": "archive/tk_ui/modules/clipboard_ui.py"
+    },
+    {
+      "id": "faq_viewer",
+      "live": "faq_viewer.py",
+      "archived": "archive/tk_ui/modules/faq_viewer.py"
+    },
+    {
+      "id": "v_prof_combinations",
+      "live": "v_prof_combinations.py",
+      "archived": "archive/tk_ui/modules/v_prof_combinations.py"
+    }
+  ]
+}

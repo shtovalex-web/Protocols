@@ -8,6 +8,7 @@ import re
 import sqlite3
 import zipfile
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
@@ -174,7 +175,13 @@ V_PROGRAM_TITLE_COL_C = 3
 V_PROGRAM_SHEET_MAX_ROWS = 2000
 
 # Ключ, лист-источник названия/якорей, текст по умолчанию если ячейка пуста.
+A_PROGRAM_SHEET_NAME = "A"
 PROTOCOL_PROGRAM_DEFS: tuple[tuple[str, str, str], ...] = (
+    (
+        "A",
+        A_PROGRAM_SHEET_NAME,
+        "Программа обучения «А» (общие вопросы охраны труда)",
+    ),
     ("B", B_PROGRAM_SHEET_NAME, "Программа обучения «Б»"),
     (
         "PP",
@@ -189,6 +196,10 @@ PROTOCOL_PROGRAM_DEFS: tuple[tuple[str, str, str], ...] = (
     ("V", V_PROF_SHEET_NAME, "Программа обучения «В»"),
 )
 PROTOCOL_PROGRAM_UI_LABELS: dict[str, str] = {
+    "A": (
+        f"Программа «А» (столбец V_PROF «программа А» / лист V по ID; "
+        f"лист {A_PROGRAM_SHEET_NAME} — при наличии)"
+    ),
     "B": (
         f"Программа «Б» (таблица — {B_PROGRAM_SHEET_NAME}, ст. {B_PROGRAM_TITLE_COL}; "
         f"абзац после проверки — {V_PROF_SHEET_NAME}, ст. {V_PROF_TITLE_COL_B})"
@@ -208,6 +219,7 @@ PROTOCOL_PROGRAM_UI_LABELS: dict[str, str] = {
 }
 # Краткие подписи чекбоксов на главном экране (подробности — в окне администрирования).
 PROTOCOL_PROGRAM_CHECKBOX_SHORT: dict[str, str] = {
+    "A": "«А»",
     "B": "«Б»",
     "PP": "ПП",
     "SIZ": "СИЗ",
@@ -274,8 +286,8 @@ PROTOCOL_TEMPLATE_VARIABLES_DOC = """\
   • после фразы «членов комиссии» (если есть) или слова «членов» — с новой строки в два столбца
     (табуляция, выравнивание по позициям табуляции шаблона; ФИО и должность в родительном падеже,
     с подчёркиванием в .docx).
-Родительный падеж: при установленных пакетах pymorphy2 и pymorphy2-dicts-ru; иначе текст без склонения.
-Рекомендуется: pip install pymorphy2 pymorphy2-dicts-ru
+Родительный падеж: при установленных **pymorphy3** (+ pymorphy3-dicts-ru) или pymorphy2;
+иначе текст без склонения. Рекомендуется: pip install pymorphy3 pymorphy3-dicts-ru
 
 ────────────────────────────────────────
 3) ПРОГРАММА / ТЕМА  →  чекбоксы программ и строка подчёркиваний
@@ -889,15 +901,39 @@ def employee_with_face_sheet_profession(
     )
 
 
+def employee_for_program_registry_lookup(
+    emp: EmployeeRecord,
+    *,
+    program_key: str,
+    face_sheet_profession: str | None = None,
+    v_prof_main_by_fio: dict[str, str] | None = None,
+) -> EmployeeRecord:
+    """Сотрудник для сопоставления с реестром Минтруда по блоку программы.
+
+    Для «Б» после ``expand_persons_block_b_rows`` каждая строка таблицы уже несёт
+    свою должность (основная / совмещение). Подмена лицевой частью ломала поиск №
+    для совмещаемой профессии (баг 1.5.5). Для ПП/СИЗ/«В» — как раньше, лицевая часть.
+    """
+    if (program_key or "").strip().upper() == "B":
+        return emp
+    return employee_with_face_sheet_profession(
+        emp,
+        face_sheet_profession=face_sheet_profession,
+        v_prof_main_by_fio=v_prof_main_by_fio,
+    )
+
+
 def _select_best_row_by_profession_col_a(
     path: Path,
     profession: str,
     sheet_name: str,
     max_col: int,
     tie_break_cols_1based: tuple[int, int] | None,
+    *,
+    profession_col_0based: int = 0,
 ) -> tuple[Any, ...] | None:
     """
-    Строка Excel: лучшее совпадение должности в столбце A (1-based).
+    Строка Excel: лучшее совпадение должности в столбце профессии (0-based).
     tie_break_cols_1based — (первая, последняя) колонки для суммы длин при равном совпадении;
     None — без доп. критерия.
     """
@@ -908,6 +944,7 @@ def _select_best_row_by_profession_col_a(
     if not path.is_file() or not profession.strip():
         return None
     path = resolve_openpyxl_workbook_path(path)
+    prof_idx = max(0, int(profession_col_0based))
     wb = load_workbook(path, read_only=True, data_only=True)
     try:
         names = {n.lower(): n for n in wb.sheetnames}
@@ -925,16 +962,17 @@ def _select_best_row_by_profession_col_a(
             "наименование",
         }
         best: tuple[int, int, tuple[Any, ...]] | None = None
+        need_cols = max(max_col, prof_idx + 1)
         for row in ws.iter_rows(
             min_row=1,
             max_row=min(ws.max_row or 500, 2000),
             min_col=1,
-            max_col=max_col,
+            max_col=need_cols,
             values_only=True,
         ):
-            if not row or row[0] is None:
+            if not row or prof_idx >= len(row) or row[prof_idx] is None:
                 continue
-            c0 = _norm_profession_key(str(row[0]))
+            c0 = _norm_profession_key(str(row[prof_idx]))
             if not c0 or c0 in skip_headers:
                 continue
             match_score = 0
@@ -966,12 +1004,13 @@ def _select_best_row_by_profession_col_a(
 
 def _v_prof_select_best_row(path: Path, profession: str) -> tuple[Any, ...] | None:
     """
-    Строка листа V_PROF (ячейки 1–19), лучшее совпадение должности в столбце A.
+    Строка листа V_PROF: лучшее совпадение по столбцу «Профессия» (с учётом
+    опционального столбца «Функциональное подразделение» слева).
     """
     layout = v_prof_layout_for_path(path)
     tie: tuple[int, int] | None
     if layout.format == "matrix":
-        lo = min((c for c, _ in layout.v_marker_columns), default=4)
+        lo = min((c for c, _ in layout.v_marker_columns), default=layout.col_b + 1)
         hi = layout.last_col + 1
         tie = (lo + 1, hi)
     else:
@@ -982,6 +1021,7 @@ def _v_prof_select_best_row(path: Path, profession: str) -> tuple[Any, ...] | No
         V_PROF_SHEET_NAME,
         layout.last_col + 1,
         tie,
+        profession_col_0based=layout.col_profession,
     )
 
 
@@ -1043,6 +1083,8 @@ def build_fg_lines_for_selected_programs(
         "PP": layout.col_pp_one_based,
         "SIZ": layout.col_siz_one_based,
     }
+    if layout.col_a_one_based is not None:
+        anchor_col_for_key["A"] = layout.col_a_one_based
     row_cache: dict[str, tuple[Any, ...] | None] = {}
 
     def row_for(pr: str) -> tuple[Any, ...] | None:
@@ -1053,6 +1095,35 @@ def build_fg_lines_for_selected_programs(
     v_reg_rows: list[tuple[str, str, str, float | None]] = []
     if "V" in program_keys and path.is_file():
         v_reg_rows = get_cached_v_registry_rows(path)
+
+    from programs_v_prof import _is_yes_marker
+
+    title_by_key: dict[str, str] = {}
+
+    def title_for_key(pkey: str) -> str:
+        if pkey in title_by_key:
+            return title_by_key[pkey]
+        title = ""
+        try:
+            from excel_data_cache import (
+                get_cached_a_program_title,
+                get_cached_b_program_title,
+                get_cached_pp_table_title,
+                get_cached_siz_table_title,
+            )
+
+            if pkey == "A":
+                title = get_cached_a_program_title(path)
+            elif pkey == "B":
+                title = get_cached_b_program_title(path)
+            elif pkey == "PP":
+                title = get_cached_pp_table_title(path)
+            elif pkey == "SIZ":
+                title = get_cached_siz_table_title(path)
+        except (OSError, ValueError, ImportError, KeyError, AttributeError):
+            title = ""
+        title_by_key[pkey] = (title or "").strip()
+        return title_by_key[pkey]
 
     lines: list[str] = []
     for pkey in program_keys:
@@ -1069,8 +1140,15 @@ def build_fg_lines_for_selected_programs(
                 if col is None:
                     continue
                 s = _v_prof_anchor_line_from_row(row, col)
-                if s:
-                    lines.append(s)
+                if not s:
+                    continue
+                core = s.lstrip("-").strip()
+                if _is_yes_marker(core):
+                    title = title_for_key(pkey)
+                    if title:
+                        lines.append("- " + title)
+                    continue
+                lines.append(s)
     return lines
 
 
@@ -1261,7 +1339,7 @@ def v_cache_get_row_text(path: Path, profession: str) -> str | None:
     p = str(path.resolve())
     mtime = path.stat().st_mtime
     key = _norm_profession_key(profession)
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         ensure_v_prof_cache_table(conn)
         _v_cache_invalidate_if_stale(conn, p, mtime)
         conn.commit()
@@ -1282,7 +1360,7 @@ def v_cache_put_row_text(path: Path, profession: str, text: str, parts: list[str
     mtime = path.stat().st_mtime
     key = _norm_profession_key(profession)
     pj = json.dumps(parts, ensure_ascii=False) if parts is not None else None
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         ensure_v_prof_cache_table(conn)
         conn.execute(
             """
@@ -1301,7 +1379,7 @@ def v_cache_get_parts_json(path: Path, profession: str) -> list[str] | None:
     p = str(path.resolve())
     mtime = path.stat().st_mtime
     key = _norm_profession_key(profession)
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         ensure_v_prof_cache_table(conn)
         _v_cache_invalidate_if_stale(conn, p, mtime)
         conn.commit()
@@ -1721,8 +1799,11 @@ def build_protocol_header_theme_text(
         "PP": layout.col_pp_one_based,
         "SIZ": layout.col_siz_one_based,
     }
+    if layout.col_a_one_based is not None:
+        anchor_col_for_key["A"] = layout.col_a_one_based
     keys_titles = list(zip(program_keys, program_titles))
     theme_parts: list[str] = []
+    from programs_v_prof import _is_yes_marker
 
     for key, fallback_title in keys_titles:
         pk = (key or "").strip().upper()
@@ -1756,6 +1837,10 @@ def build_protocol_header_theme_text(
                 core = line.lstrip("-").strip()
                 if not core:
                     continue
+                if _is_yes_marker(core):
+                    core = (fallback_title or "").strip()
+                    if not core:
+                        continue
                 nk = _norm_profession_key(core)
                 if nk in seen_a:
                     continue
@@ -1794,7 +1879,7 @@ def _rebuild_registry_rows_for_program(pkey: str, emp: EmployeeRecord) -> int:
         # Блок «Б»: после expand_persons_block_b_rows — одна должность на строку, одна строка «№»;
         # запасной вариант для записи с двумя должностями в одной строке.
         return 2 if has2 else 1
-    if pk in ("PP", "SIZ"):
+    if pk in ("A", "PP", "SIZ"):
         return 1
     return 1
 
@@ -2296,10 +2381,17 @@ def _apply_commission_paragraph_replacement(
     members_gen: str,
     chair_gen: str = "",
 ) -> None:
-    if members_gen and _line_inserts_commission_members(orig_line, new_text):
+    has_members = bool(members_gen) and _line_inserts_commission_members(orig_line, new_text)
+    has_chair = bool(chair_gen) and _line_inserts_commission_chair(orig_line, new_text, chair_gen)
+    # В одном абзаце и «председателя», и «членов» — сохраняем полный текст вставки,
+    # иначе оформление только «членов» затирает председателя.
+    if has_members and has_chair:
+        _replace_paragraph_text_preserve_style_multiline(paragraph, new_text)
+        return
+    if has_members:
         _replace_paragraph_commission_members(paragraph, orig_line, members_gen)
         return
-    if chair_gen and _line_inserts_commission_chair(orig_line, new_text, chair_gen):
+    if has_chair:
         _replace_paragraph_commission_chair(paragraph, orig_line, chair_gen)
         return
     if "\n" in new_text:
@@ -2926,8 +3018,9 @@ def _rebuild_protocol_result_table(
                         n_file: list[str] | None = None
                         if idx is not None:
                             registry_strict_prof = (pkey or "").strip().upper() == "B"
-                            p_lookup = employee_with_face_sheet_profession(
+                            p_lookup = employee_for_program_registry_lookup(
                                 p,
+                                program_key=pkey or "",
                                 face_sheet_profession=face_sheet_profession,
                                 v_prof_main_by_fio=v_prof_main_by_fio,
                             )

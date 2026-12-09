@@ -6,6 +6,9 @@
   python tools/tidy_workspace.py --apply   — удалить
 
 Не трогает: protocols.db, Data_base.xlsx, Programs_base.xlsx, Protokol/, Mintrud/ (рабочие данные).
+
+  python tools/tidy_workspace.py --organize         — план раскладки лишнего из корня
+  python tools/tidy_workspace.py --organize --apply — перенести в local/dist, local/tmp, docs, Mintrud
 """
 
 from __future__ import annotations
@@ -21,6 +24,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ETALON = ROOT / "эталон_сборки"
 BUNDLE = ROOT / "bundle"
+LOCAL = ROOT / "local"
+LOCAL_DIST = LOCAL / "dist"
+LOCAL_TMP = LOCAL / "tmp"
+DOCS = ROOT / "docs"
+MINTRUD = ROOT / "Mintrud"
 
 # Каталоги целиком (относительно корня проекта).
 REMOVE_DIRS = (
@@ -201,6 +209,54 @@ def _iter_remove_targets() -> list[Path]:
     return sorted(found, key=lambda x: len(x.parts), reverse=True)
 
 
+def iter_organize_moves() -> list[tuple[Path, Path]]:
+    """Лишнее в корне → аккуратные папки (без Data_base / Programs_base / protocols.db)."""
+    moves: list[tuple[Path, Path]] = []
+
+    def add(src: Path, dest_dir: Path) -> None:
+        if src.is_file() and src.parent == ROOT:
+            moves.append((src, dest_dir / src.name))
+
+    for p in ROOT.glob("ProtocolOOT_linux_build_*.zip"):
+        add(p, LOCAL_DIST)
+    add(ROOT / "out_linux.zip", LOCAL_DIST)
+    add(ROOT / "protocol.odt", LOCAL_TMP)
+    for p in ROOT.glob(".tmp_*"):
+        add(p, LOCAL_TMP)
+    for p in ROOT.glob("Описание_*.docx"):
+        add(p, DOCS)
+    for p in ROOT.glob("Реестр обученных*.xlsx"):
+        add(p, MINTRUD)
+    # Дубликат шаблона Минтруда в корне, если есть в bundle/
+    root_mintrud = ROOT / "Шаблон_Минтруд_XSD_УМН.xlsx"
+    if root_mintrud.is_file() and (BUNDLE / root_mintrud.name).is_file():
+        add(root_mintrud, MINTRUD)
+    return moves
+
+
+def organize_root(*, apply: bool) -> list[tuple[Path, Path]]:
+    moves = iter_organize_moves()
+    if not apply:
+        return moves
+    for src, dest in moves:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            # не затирать — с суффиксом
+            stem, suf = dest.stem, dest.suffix
+            n = 1
+            while True:
+                cand = dest.with_name(f"{stem}_{n}{suf}")
+                if not cand.exists():
+                    dest = cand
+                    break
+                n += 1
+        try:
+            shutil.move(str(src), str(dest))
+        except OSError as e:
+            print(f"Ошибка переноса {src} → {dest}: {e}", file=sys.stderr)
+    return moves
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Уборка кэшей и артефактов сборки")
     parser.add_argument(
@@ -213,7 +269,28 @@ def main() -> int:
         action="store_true",
         help="Только очистка корня эталон_сборки/",
     )
+    parser.add_argument(
+        "--organize",
+        action="store_true",
+        help="Разложить лишние файлы корня по local/dist, local/tmp, docs, Mintrud",
+    )
     args = parser.parse_args()
+
+    if args.organize:
+        moves = iter_organize_moves()
+        if not moves:
+            print("Раскладывать нечего — корень уже упорядочен.")
+            return 0
+        print("План раскладки:")
+        for src, dest in moves:
+            print(f"  {src.relative_to(ROOT)} → {dest.relative_to(ROOT)}")
+        if not args.apply:
+            print()
+            print("Для переноса: python tools/tidy_workspace.py --organize --apply")
+            return 0
+        organize_root(apply=True)
+        print(f"Перенесено: {len(moves)}")
+        return 0
 
     if args.etalon_only:
         targets = iter_etalon_stale_paths()

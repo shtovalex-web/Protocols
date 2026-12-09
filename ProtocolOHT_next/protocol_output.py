@@ -7,19 +7,30 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from docx import Document
-from fpdf import FPDF
-
-try:
-    from fpdf.enums import XPos, YPos
-except ImportError:
-    XPos = None  # type: ignore[misc, assignment]
-    YPos = None  # type: ignore[misc, assignment]
 
 from docx_template_protection import save_formed_protocol_docx
 from employees_io import EmployeeRecord
 from protocol_docx import _fill_protocol_form, build_filled_protocol_document, load_protocol_form_lines
+
+_FPDF_TYPES: tuple[type[Any], Any, Any] | None = None
+
+
+def _ensure_fpdf() -> tuple[type[Any], Any, Any]:
+    """fpdf2 при import тянет sign → unittest.mock → asyncio → _overlapped; откладываем до PDF."""
+    global _FPDF_TYPES
+    if _FPDF_TYPES is None:
+        from fpdf import FPDF
+
+        try:
+            from fpdf.enums import XPos, YPos
+        except ImportError:
+            XPos = None
+            YPos = None
+        _FPDF_TYPES = (FPDF, XPos, YPos)
+    return _FPDF_TYPES
 
 
 def build_protocol_text(
@@ -38,7 +49,7 @@ def build_protocol_text(
     return "\n".join(filled)
 
 
-def _fpdf_try_add_ttf(pdf: FPDF, family: str, ttf_path: Path) -> None:
+def _fpdf_try_add_ttf(pdf: Any, family: str, ttf_path: Path) -> None:
     """Совместимость PyFPDF 1.x (uni=True) и fpdf2 (аргумент uni удалён)."""
     p = str(ttf_path.resolve())
     try:
@@ -47,7 +58,7 @@ def _fpdf_try_add_ttf(pdf: FPDF, family: str, ttf_path: Path) -> None:
         pdf.add_font(family, "", p)
 
 
-def _fpdf_output_file(pdf: FPDF, path: str) -> None:
+def _fpdf_output_file(pdf: Any, path: str) -> None:
     try:
         pdf.output(path, "F")
     except TypeError:
@@ -60,7 +71,7 @@ def _windows_cyrillic_ttf_candidates() -> list[Path]:
     return [fonts / n for n in names if (fonts / n).is_file()]
 
 
-def _configure_fpdf_font(pdf: FPDF, content: str) -> None:
+def _configure_fpdf_font(pdf: Any, content: str) -> None:
     """Latin-1 — Helvetica; кириллица — первый подходящий TTF из папки Fonts Windows."""
     try:
         content.encode("latin-1")
@@ -86,6 +97,7 @@ def _configure_fpdf_font(pdf: FPDF, content: str) -> None:
 
 
 def write_protocol_pdf(path: str, content: str) -> None:
+    FPDF, XPos, YPos = _ensure_fpdf()
     pdf = FPDF(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
@@ -111,12 +123,22 @@ def write_protocol_pdf(path: str, content: str) -> None:
     _fpdf_output_file(pdf, path)
 
 
-def _docx_to_pdf_via_word_com(docx_path: Path, pdf_path: Path) -> None:
+def _docx_to_pdf_via_word_com(
+    docx_path: Path,
+    pdf_path: Path,
+    *,
+    timeout_sec: float = 120.0,
+) -> None:
     """
     Конвертация DOCX → PDF через Microsoft Word (COM).
     Не использует docx2pdf: там tqdm пишет в stderr, а в tkinter / pythonw / PyInstaller --windowed
     часто sys.stderr is None → 'NoneType' object has no attribute 'write'.
+
+    COM выполняется в отдельном потоке; при превышении ``timeout_sec`` —
+    RuntimeError (зависший WINWORD.EXE пользователь может завершить вручную).
     """
+    import threading
+
     try:
         import win32com.client  # type: ignore[import-untyped]
     except ImportError as e:
@@ -129,26 +151,44 @@ def _docx_to_pdf_via_word_com(docx_path: Path, pdf_path: Path) -> None:
     pdf_path = pdf_path.resolve()
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
     wd_format_pdf = 17
-    word = win32com.client.Dispatch("Word.Application")
-    word.Visible = False
-    try:
-        word.DisplayAlerts = 0
-    except Exception:
-        pass
-    doc = None
-    try:
-        doc = word.Documents.Open(str(docx_path), ReadOnly=True)
-        doc.SaveAs(str(pdf_path), FileFormat=wd_format_pdf)
-    finally:
-        if doc is not None:
+    errors: list[BaseException] = []
+
+    def _run() -> None:
+        word = None
+        doc = None
+        try:
+            word = win32com.client.Dispatch("Word.Application")
+            word.Visible = False
             try:
-                doc.Close(0)
+                word.DisplayAlerts = 0
             except Exception:
                 pass
-        try:
-            word.Quit()
-        except Exception:
-            pass
+            doc = word.Documents.Open(str(docx_path), ReadOnly=True)
+            doc.SaveAs(str(pdf_path), FileFormat=wd_format_pdf)
+        except BaseException as e:
+            errors.append(e)
+        finally:
+            if doc is not None:
+                try:
+                    doc.Close(0)
+                except Exception:
+                    pass
+            if word is not None:
+                try:
+                    word.Quit()
+                except Exception:
+                    pass
+
+    worker = threading.Thread(target=_run, name="word-com-pdf", daemon=True)
+    worker.start()
+    worker.join(float(timeout_sec))
+    if worker.is_alive():
+        raise RuntimeError(
+            f"Microsoft Word не завершил конвертацию PDF за {int(timeout_sec)} с.\n"
+            "Закройте зависший WINWORD.EXE в диспетчере задач и повторите сохранение."
+        )
+    if errors:
+        raise errors[0]
 
 
 def write_protocol_pdf_from_docx_template(

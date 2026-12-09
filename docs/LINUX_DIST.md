@@ -34,10 +34,11 @@ chmod +x ProtocolOOT
 
 ```bash
 python linux_port/prepare.py
-python tools/pack_linux_build.py
+python tools/pack_linux_build.py --zip
 ```
 
-Скопируйте папку **`ProtocolOOT_linux_build/`** на Linux (zip/USB/сеть).
+Скопируйте **`ProtocolOOT_linux_build_<версия>.zip`** на Linux (не через Compress-Archive).
+В комплекте памятка сборки: `release/INSTRUCTION_build_folder.txt` (ASCII — безопасна для unzip).
 
 На Linux:
 
@@ -64,7 +65,7 @@ chmod +x *.sh
 
 `install_deps.sh` ставит системные пакеты (`python3-tk`, `binutils`, `python3-dev`, LibreOffice, шрифты) и pip-зависимости; `build_linux.sh` — проверки как в [grafik-pz](https://github.com/shtovalex-web/grafik-pz) и запуск PyInstaller.
 
-Результат: `linux_port/release/out_linux/`.
+Результат Qt onedir: `linux_port/release/out_linux/` — `ProtocolOOT_qt` + `_internal/` + `data/`.
 
 Архив для переноса:
 

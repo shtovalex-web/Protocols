@@ -1,0 +1,4 @@
+# Только для экспериментального UI (не требуется для прод tk 1.5.5).
+# Дублируется в requirements-dev.txt — достаточно одного из файлов:
+#   py -3 -m pip install -r requirements-dev.txt
+PySide6>=6.6

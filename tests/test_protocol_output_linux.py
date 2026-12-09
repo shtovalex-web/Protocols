@@ -33,17 +33,30 @@ class TestLinuxProtocolOutput(unittest.TestCase):
     def test_libreoffice_executable_none_when_missing(self) -> None:
         from protocol_output import _libreoffice_executable
 
-        with mock.patch("protocol_output.shutil.which", return_value=None):
-            self.assertIsNone(_libreoffice_executable())
+        with mock.patch(
+            "bundle_integration.find_office_suite_soffice",
+            return_value=None,
+        ):
+            with mock.patch("protocol_output.shutil.which", return_value=None):
+                self.assertIsNone(_libreoffice_executable())
 
     def test_libreoffice_executable_prefers_libreoffice(self) -> None:
         from protocol_output import _libreoffice_executable
 
         with mock.patch(
-            "protocol_output.shutil.which",
-            side_effect=lambda name: "/usr/bin/libreoffice" if name == "libreoffice" else None,
+            "bundle_integration.find_office_suite_soffice",
+            return_value=None,
         ):
-            self.assertEqual(_libreoffice_executable(), "/usr/bin/libreoffice")
+            with mock.patch(
+                "protocol_output.shutil.which",
+                side_effect=lambda name: (
+                    "/usr/bin/libreoffice" if name == "libreoffice" else None
+                ),
+            ):
+                self.assertEqual(
+                    _libreoffice_executable(),
+                    "/usr/bin/libreoffice",
+                )
 
     def test_docx_to_pdf_non_windows_tries_libreoffice_first(self) -> None:
         from protocol_output import _docx_to_pdf_non_windows

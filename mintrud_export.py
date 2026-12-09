@@ -5,8 +5,9 @@
 Рядом с Excel
 создаётся XML RegistrySet для загрузки на сайт (то же имя, расширение .xml).
 
-Для записей с метаданными: «Б» — лист B; «ПП»/«СИЗ» — листы PP/SIZ (одно имя на протокол);
-ID — с листа V. «В» — матрица V_PROF («Да») + текст из столбца B листа V; ID — по совпадению с B.
+Для записей с метаданными: «Б»/ПП/СИЗ — наименования с листа V (столбец B по 2464)
+по ID из заголовка V_PROF (листы B/PP/SIZ необязательны); ID программы — столбец A листа V.
+«В» — матрица V_PROF («Да») + текст из столбца B листа V; ID — по совпадению с B.
 Должность — из persons_raw журнала или Excel по ФИО; для программы «В» — должность из протокола.
 Старые записи без meta — одна строка с полем topic.
 СНИЛС в шаблоне — из файла сотрудников по ФИО (в meta может быть снимок для справки).
@@ -38,6 +39,12 @@ from excel_data_cache import (
 from v_program_registry_match import match_v_registry_fragment
 
 _log = logging.getLogger(__name__)
+
+
+def default_mintrud_export_filename(when: date | None = None) -> str:
+    """Имя файла шаблона Минтруда с датой формирования: mintrud_shablon_ГГГГММДД.xlsx."""
+    day = when or date.today()
+    return f"mintrud_shablon_{day.strftime('%Y%m%d')}.xlsx"
 
 
 def _registry_title_and_id_from_v(
@@ -464,9 +471,8 @@ def mintrud_v_program_entries_for_employee(
             parts = list(v_parts_for_employee(catalog_path, emp_v) or [])
         except Exception:
             _log.exception(
-                "v_parts_for_employee fallback: %s, сотрудник %s",
+                "v_parts_for_employee fallback failed for catalog %s",
                 catalog_path,
-                emp.fio,
             )
             parts = []
         if parts:
@@ -490,6 +496,61 @@ def mintrud_v_program_entries_for_employee(
             pos = (pos_lu or "").strip()
         return [(frag, pos) for frag in fb_parts]
     return []
+
+
+def mintrud_b_program_positions_for_employee(
+    emp: EmployeeRecord,
+    meta: dict[str, Any],
+    *,
+    employees: list[EmployeeRecord] | None,
+    lookup: dict[str, tuple[str, str]],
+) -> list[str]:
+    """
+    Должности для программы «Б» в Минтруде: по одной на каждую строку блока «Б» в протоколе
+    (основная и совмещаемая), как в таблице Word.
+    """
+    from protocol_docx import expand_persons_block_b_rows
+
+    ctx = _meta_v_prof_context(meta)
+    fk = _norm_fio_lookup_key(emp.fio or "")
+    rows_src: list[EmployeeRecord] = []
+    if fk:
+        rows_src = [
+            r
+            for r in ctx["persons_row_source"]
+            if _norm_fio_lookup_key(r.fio or "") == fk
+        ]
+    if not rows_src and employees and fk:
+        rows_src = [r for r in employees if _norm_fio_lookup_key(r.fio or "") == fk]
+    if not rows_src:
+        rows_src = [employee_enriched_for_v_prof_export(emp, employees, lookup)]
+
+    expanded = expand_persons_block_b_rows(rows_src)
+    positions: list[str] = []
+    seen: set[str] = set()
+    for row in expanded:
+        pr = (row.profession or "").strip()
+        if not pr:
+            continue
+        nk = _norm_position_key(pr)
+        if nk in seen:
+            continue
+        seen.add(nk)
+        positions.append(pr)
+
+    explicit_row_src = bool(meta.get("persons_row_source"))
+    if not positions and fk:
+        _, pos_lu = lookup.get(fk, ("", ""))
+        lu = (pos_lu or "").strip()
+        if lu:
+            return [lu]
+        return []
+    if not explicit_row_src and len(positions) == 1 and fk:
+        _, pos_lu = lookup.get(fk, ("", ""))
+        lu = (pos_lu or "").strip()
+        if lu:
+            return [lu]
+    return positions
 
 
 def v_parts_from_stored_v_title(title: str) -> list[str]:
@@ -571,6 +632,8 @@ def build_export_rows(
     name_s = (employer_name or "").strip()
     inn2_s = (inn_org2 or "").strip()
     org2_s = (org2_name or "").strip()
+    # СНИЛС и должности — только из Data_base (список или путь), не из реестра Минтруда
+    employees = _resolve_employees_list(employees, employees_excel_path)
     lookup = build_snils_position_lookup(employees)
     emp_excel = (
         Path(employees_excel_path).expanduser().resolve()
@@ -582,6 +645,7 @@ def build_export_rows(
         if programs_excel_path is not None
         else None
     )
+    # ID программы — с листа V Programs_base (не из выгрузки «Реестр обученных»)
     catalog_path = (
         prog_excel
         if prog_excel is not None and prog_excel.is_file()
@@ -671,9 +735,8 @@ def build_export_rows(
                                 )
                             except Exception:
                                 _log.exception(
-                                    "mintrud_v_program_entries_for_employee: %s, сотрудник %s",
+                                    "mintrud_v_program_entries_for_employee failed for catalog %s",
                                     catalog_path,
-                                    fio_one,
                                 )
                                 entries = []
                         if not entries:
@@ -743,10 +806,12 @@ def build_export_rows(
                                     registry_id=gid,
                                 )
                             )
-                    elif parse_program_key(key) == ProgramKey.B:
+                    elif parse_program_key(key) == ProgramKey.A:
                         raw_title = ""
                         if catalog_path is not None and catalog_path.is_file():
-                            raw_title = get_cached_b_program_title(catalog_path).strip()
+                            from excel_data_cache import get_cached_a_program_title
+
+                            raw_title = get_cached_a_program_title(catalog_path).strip()
                         if not raw_title:
                             raw_title = titles_map.get(key, "").strip()
                         if not raw_title:
@@ -773,6 +838,45 @@ def build_export_rows(
                                 registry_id=gid,
                             )
                         )
+                    elif parse_program_key(key) == ProgramKey.B:
+                        raw_title = ""
+                        if catalog_path is not None and catalog_path.is_file():
+                            raw_title = get_cached_b_program_title(catalog_path).strip()
+                        if not raw_title:
+                            raw_title = titles_map.get(key, "").strip()
+                        if not raw_title:
+                            continue
+                        pname, gid = _registry_title_and_id_from_v(raw_title, v_rows)
+                        if not pname:
+                            pname = raw_title
+                        b_positions = mintrud_b_program_positions_for_employee(
+                            emp,
+                            meta,
+                            employees=employees,
+                            lookup=lookup,
+                        )
+                        if not b_positions:
+                            b_positions = [position] if position else [""]
+                        for row_position in b_positions:
+                            out.append(
+                                _make_row(
+                                    rid=rid,
+                                    ln=ln,
+                                    fn=fn,
+                                    pt=pt,
+                                    snils=snils,
+                                    position=row_position,
+                                    date_s=date_s,
+                                    proto_no=proto_no,
+                                    tp=tp,
+                                    inn_s=inn_s,
+                                    name_s=name_s,
+                                    inn2_s=inn2_s,
+                                    org2_s=org2_s,
+                                    program_name=pname,
+                                    registry_id=gid,
+                                )
+                            )
                     elif parse_program_key(key) == ProgramKey.PP:
                         raw_title = ""
                         if catalog_path is not None and catalog_path.is_file():
@@ -896,6 +1000,7 @@ def export_row_dedupe_key(row: dict[str, Any]) -> tuple[str, ...]:
         (row.get("first_name") or "").strip().casefold(),
         (row.get("patronymic") or "").strip().casefold(),
         (row.get("program_name") or "").strip().casefold(),
+        _norm_position_key(row.get("position") or ""),
     )
 
 
