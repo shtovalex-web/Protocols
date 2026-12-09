@@ -43,7 +43,12 @@ class TestBuildWindowsExeQt(unittest.TestCase):
         self.assertNotIn("--collect-all=PySide6", args)
         self.assertIn("--hidden-import=PySide6.QtWidgets", args)
         self.assertIn("--exclude-module=PySide6.QtWebEngine", args)
-        self.assertTrue(any("PySide6/plugins/platforms" in a for a in args))
+        plugin_datas = mod._pyside6_plugin_datas()
+        if plugin_datas:
+            self.assertTrue(any("PySide6/plugins/platforms" in a for a in args))
+        else:
+            # PySide6 без каталога plugins (урезанный wheel / нет libEGL) — в spec пути всё равно есть.
+            self.assertIn("plugins/platforms", (ROOT / "protocol_oot_qt.spec").read_text(encoding="utf-8"))
         self.assertIn(str(ROOT / "main_qt.py"), args)
         self.assertIn("--windowed", args)
         self.assertIn("--onedir", args)

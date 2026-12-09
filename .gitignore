@@ -102,3 +102,23 @@ _docx_extract_progV/
 ui_pyside6/Формы/Реестр*.xlsx
 ui_pyside6/Формы/**/Реестр*.xlsx
 
+# --- Только исходники в git (экономия места) ---
+# Сгенерированная портативная копия: локально `update_etalon.bat` / tools/update_etalon.py
+эталон_сборки/
+
+# Вендорные шаблоны python-docx для Linux onefile (подтягиваются при сборке/из site-packages)
+linux_port/release/docx_templates/
+
+# Скриншоты инструкции (локально; в git — .md без картинок)
+bundle/manual_screenshots/
+
+# Дубликат комплекта для восстановления (канон — bundle/ + ui_pyside6/Формы/)
+ui_pyside6/import/
+
+# Сгенерированные .docx из .md (батники generate_*_instruction_docx.bat)
+bundle/ПОДРОБНАЯ_ИНСТРУКЦИЯ_для_пользователя.docx
+docs/**/*.docx
+
+# Локальные бэкапы баз в комплекте форм
+ui_pyside6/Формы/**/before_edit/
+

@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import gc
+import os
 import sqlite3
 import sys
+import unittest
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,22 @@ ROOT = Path(__file__).resolve().parent.parent
 _NEXT = ROOT / "ProtocolOHT_next"
 _LINUX_PORT = ROOT / "linux_port"
 _APP = _LINUX_PORT / "app"
+
+# Headless CI (Linux sync-linux): Qt без экрана.
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+def has_display() -> bool:
+    """True, если можно создать tk.Tk() (есть DISPLAY или не Linux)."""
+    if not sys.platform.startswith("linux"):
+        return True
+    return bool(os.environ.get("DISPLAY"))
+
+
+def skip_without_display():
+    """Декоратор/skip для GUI tk-тестов на headless runner."""
+    return unittest.skipUnless(has_display(), "нет DISPLAY (headless CI)")
 
 _orig_sqlite_connect: Callable[..., sqlite3.Connection] = sqlite3.connect
 _tracked_sqlite_connections: list[sqlite3.Connection] = []

@@ -44,8 +44,8 @@ class TestUpdateSuccess(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "ProtocolOOT.exe"
             exe.write_bytes(b"x")
-            with patch("update_success.messagebox.showinfo") as show:
-                with patch("update_success.exit_after_update") as exit_fn:
+            with patch("desktop_updater.success.messagebox.showinfo") as show:
+                with patch("desktop_updater.success.exit_after_update") as exit_fn:
                     notify_update_success_and_exit(
                         version="1.6.2",
                         exe_path=exe,

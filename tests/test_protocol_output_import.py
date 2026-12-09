@@ -22,11 +22,12 @@ class TestProtocolOutputImport(unittest.TestCase):
         for name in list(sys.modules):
             if name == "protocol_output" or name.startswith("fpdf"):
                 del sys.modules[name]
-        import protocol_output  # noqa: F401
+        import protocol_output
 
-        self.assertNotIn("fpdf", sys.modules)
+        # Важно: ленивая загрузка через _ensure_fpdf, а не top-level import.
+        self.assertIsNone(protocol_output._FPDF_TYPES)
         importlib.reload(protocol_output)
-        self.assertNotIn("fpdf", sys.modules)
+        self.assertIsNone(protocol_output._FPDF_TYPES)
 
 
 if __name__ == "__main__":

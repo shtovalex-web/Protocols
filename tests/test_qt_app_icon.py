@@ -17,7 +17,10 @@ setup_main_project_paths()
 
 class TestQtAppIcon(unittest.TestCase):
     def test_resolve_icon_path_finds_bundle_ico(self) -> None:
-        from ui_pyside6.app.app_icon import resolve_app_icon_path
+        try:
+            from ui_pyside6.app.app_icon import resolve_app_icon_path
+        except ImportError as exc:
+            self.skipTest(f"PySide6/Qt недоступен: {exc}")
 
         path = resolve_app_icon_path()
         self.assertIsNotNone(path)

@@ -18,8 +18,8 @@
 
 | Путь | Назначение |
 |------|------------|
-| `эталон_сборки/` | Портативная копия для Windows (`tools/update_etalon.py`) |
-| `linux_port/` | Порт на Linux; ветка **`linux`** — см. `docs/LINUX_BRANCH.md` |
+| `эталон_сборки/` | Портативная копия для Windows (`tools/update_etalon.py`) — **не в git**, только локально |
+| `linux_port/` | Порт на Linux; ветка **`linux`** — см. `docs/LINUX_BRANCH.md`. `release/docx_templates/` — **не в git** (вендор при сборке) |
 | `ProtocolOHT_onefile/` | Результат PyInstaller (в `.gitignore`) |
 | `ProtocolOOT_linux_build/` | Автономный комплект исходников для сборки на Linux-ВМ (`tools/pack_linux_build.py --zip`) |
 | `dist_package_layout.py` | Раскладка готового onedir: `data/docs`, `data/templates`, README в `_internal` |

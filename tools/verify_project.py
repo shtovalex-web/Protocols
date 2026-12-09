@@ -15,9 +15,41 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+
+def _configure_stdio_utf8() -> None:
+    """CI Windows (cp1252) иначе падает на кириллице в print (UnicodeEncodeError)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def _ensure_ci_dev_deps() -> None:
+    """На GitHub Actions поставить ruff/PySide6 из requirements-dev.txt при отсутствии."""
+    if os.environ.get("GITHUB_ACTIONS", "").lower() != "true":
+        return
+    try:
+        import PySide6  # noqa: F401
+    except ImportError:
+        req = ROOT / "requirements-dev.txt"
+        if req.is_file():
+            print("CI: pip install -r requirements-dev.txt …")
+            subprocess.run(
+                [sys.executable, "-m", "pip", "install", "-r", str(req)],
+                cwd=ROOT,
+                check=False,
+            )
+
+
+_configure_stdio_utf8()
 
 ROOT = Path(__file__).resolve().parent.parent
 _NEXT = ROOT / "ProtocolOHT_next"
@@ -149,6 +181,12 @@ def main() -> int:
     if argv:
         print("Неизвестные аргументы:", argv, file=sys.stderr)
         return 2
+
+    if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+        # В Actions нет смысла синкать linux_port/ и писать TRACKING в рабочую копию job.
+        no_linux_sync = True
+        no_tracking_update = True
+        _ensure_ci_dev_deps()
 
     run_ruff()
     smoke_imports()

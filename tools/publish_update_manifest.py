@@ -57,7 +57,8 @@ def verify_manifest_payload(manifest_path: Path) -> list[str]:
                 expected_size = int(item.get("size", 0))
             except (TypeError, ValueError):
                 expected_size = 0
-            file_path = version_dir / rel.replace("/", "\\")
+            # pathlib: только «/» в relative_path; «\\» ломает проверку на Linux
+            file_path = version_dir.joinpath(*rel.replace("\\", "/").split("/"))
             errors.extend(
                 _verify_file_entry(file_path, expected_sha, expected_size, label=rel or "data_files[]")
             )
