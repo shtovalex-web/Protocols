@@ -15,6 +15,8 @@ last_protocol_no.json
 Data_base.xlsx
 Programs_base.xlsx
 protocol_errors_journal.txt
+qt_launch_error.log
+.office_cache/
 Mintrud/*
 !Mintrud/mintrud_shablon_20260401.xlsx
 !Mintrud/mintrud_shablon_20260401 как есть.xml
@@ -41,6 +43,10 @@ _t.docx
 # Сборка PyInstaller
 _pyinstaller_build/
 _pyinstaller_build_onefile/
+_pyinstaller_build_onefile_qt/
+_pyinstaller_build_onedir_qt/
+ProtocolOHT_onefile_qt/
+ProtocolOHT_onedir_qt/
 ProtocolOHT_app/
 ProtocolOHT_onefile/
 UPDATE/
@@ -58,13 +64,18 @@ linux_port/app/
 linux_port/.venv/
 linux_port/.venv/
 linux_port/.venv-linux/
+linux_port/vendor/wheels/
 ProtocolOOT_linux_build/
+ProtocolOOT_linux_build_*.zip
 linux_port/release/out_linux/
 linux_port/release/out_linux.zip
 linux_port/release/_build/
 linux_port/ProtocolOHT_linux_dist/
 linux_port/_pyinstaller_build_linux/
 linux_port/ProtocolOOT.spec
+
+# Рабочая копия Qt Формы/<версия>/ (не коммитить правки пользователя)
+forms_qt/
 
 # Сгенерированные протоколы пользователя
 Protokol/
@@ -85,3 +96,8 @@ desktop.ini
 # Вспомогательные распаковки docx (при необходимости уберите из .gitignore)
 _docx_extract/
 _docx_extract_progV/
+
+# ��������� ������ � �������� ������� � �����
+*.lnk
+ui_pyside6/�����/**/������*.xlsx
+

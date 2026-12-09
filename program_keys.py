@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Ключи программ протокола (листы B, PP, SIZ, V — журнал, Минтруд, таблица результатов)."""
+"""Ключи программ протокола (листы A/B, PP, SIZ, V — журнал, Минтруд, таблица результатов)."""
 
 from __future__ import annotations
 
@@ -10,13 +10,14 @@ from typing import Literal, Sequence
 class ProgramKey(str, Enum):
     """Ключ программы в export_meta_json и в логике сборки протокола."""
 
+    A = "A"
     B = "B"
     PP = "PP"
     SIZ = "SIZ"
     V = "V"
 
 
-ProgramKeyLiteral = Literal["B", "PP", "SIZ", "V"]
+ProgramKeyLiteral = Literal["A", "B", "PP", "SIZ", "V"]
 
 
 def parse_program_key(raw: str | None) -> ProgramKey | None:

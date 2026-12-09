@@ -2,11 +2,13 @@
 """
 Проверка после правок и запуск приложения.
 
-  python tools/verify_project.py              — ruff + импорты + запуск main.py (новое окно)
-  python tools/verify_project.py --no-launch — только ruff и импорты (CI, быстрая проверка)
+  python tools/verify_project.py              — ruff + импорты + тесты + запуск main.py
+  python tools/verify_project.py --no-launch — без окна (CI, быстрая проверка)
   python tools/verify_project.py --no-linux-sync — без обновления linux_port/app
+  python tools/verify_project.py --no-tracking-update — не трогать ui_pyside6/docs/TRACKING.md
 
-Устаревший алиас: --gui (то же, что поведение по умолчанию).
+После успешного ruff/импортов/тестов статусы TRACKING.md обновляются по артефактам
+(см. ui_pyside6/tracking_criteria.py). Устаревший алиас: --gui.
 
 Рекомендуется: pip install ruff (см. requirements-build.txt).
 """
@@ -79,6 +81,24 @@ def run_unit_tests() -> None:
     print("unittest (tests/): OK")
 
 
+def update_pyside6_tracking_after_verify() -> None:
+    """Синхронизировать статусы миграции Qt с артефактами репозитория."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from ui_pyside6.tracking_update import update_tracking_after_verify  # noqa: PLC0415
+
+    result = update_tracking_after_verify(ROOT)
+    if result.skipped_reason:
+        print(f"TRACKING: {result.skipped_reason}")
+        return
+    if not result.changed:
+        print("TRACKING: статусы без изменений")
+        return
+    for item_id, (old, new) in sorted(result.updates.items()):
+        print(f"TRACKING: {item_id} {old} → {new}")
+    print(f"TRACKING: обновлён {result.path}")
+
+
 def sync_linux_after_verify(*, pack: bool = True) -> None:
     """Обновить linux_port/app/ и комплект ProtocolOOT_linux_build/ при изменённых источниках."""
     sync_dir = ROOT / "tools"
@@ -106,6 +126,7 @@ def main() -> int:
     no_launch = False
     no_linux_sync = False
     linux_prepare_only = False
+    no_tracking_update = False
     for flag in ("--no-launch", "-n"):
         while flag in argv:
             argv.remove(flag)
@@ -118,6 +139,10 @@ def main() -> int:
         while flag in argv:
             argv.remove(flag)
             linux_prepare_only = True
+    for flag in ("--no-tracking-update",):
+        while flag in argv:
+            argv.remove(flag)
+            no_tracking_update = True
     for legacy in ("--gui",):
         while legacy in argv:
             argv.remove(legacy)
@@ -128,6 +153,8 @@ def main() -> int:
     run_ruff()
     smoke_imports()
     run_unit_tests()
+    if not no_tracking_update:
+        update_pyside6_tracking_after_verify()
     if not no_linux_sync:
         sync_linux_after_verify(pack=not linux_prepare_only)
     if not no_launch:

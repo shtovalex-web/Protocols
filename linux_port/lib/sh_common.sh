@@ -90,11 +90,21 @@ apt_install_any() {
 }
 
 install_system_packages() {
+  if [[ "${SKIP_SYSTEM_PACKAGES:-0}" == "1" ]]; then
+    echo "Системные пакеты: пропуск (SKIP_SYSTEM_PACKAGES=1 / --skip-system)."
+    return 0
+  fi
   if ! command -v apt-get >/dev/null 2>&1; then
     echo "apt-get не найден — установите пакеты вручную (см. README_BUILD_LINUX.txt)." >&2
     return 0
   fi
-  sudo apt-get update
+  echo "Обновление индексов apt..."
+  if ! sudo apt-get update; then
+    echo "Не удалось обновить apt (нет DNS/сети к зеркалам, напр. ftp.altlinux.org)." >&2
+    echo "Системные пакеты не ставим — используем уже установленные." >&2
+    echo "Повтор без apt: ./install_deps.sh --skip-system" >&2
+    return 0
+  fi
   if is_altlinux; then
     local py_dev
     py_dev="$(alt_python_dev_package || echo python3.11-dev)"

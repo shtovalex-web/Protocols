@@ -1,8 +1,11 @@
 openpyxl
 python-docx
 fpdf
-# PDF из DOCX на Linux: LibreOffice (системный пакет) или docx2pdf + Word
-docx2pdf
+# PDF из DOCX: на Linux — LibreOffice; docx2pdf+Word только Windows
+docx2pdf; sys_platform == "win32"
+# Qt UI (сборка onedir ProtocolOOT_qt) — Essentials достаточно (без Addons ~160 МБ)
+PySide6-Essentials
+shiboken6
 # Родительный падеж для ФИО/должностей комиссии:
 pymorphy3
 pymorphy3-dicts-ru

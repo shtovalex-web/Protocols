@@ -5,8 +5,9 @@
 Рядом с Excel
 создаётся XML RegistrySet для загрузки на сайт (то же имя, расширение .xml).
 
-Для записей с метаданными: «Б» — лист B; «ПП»/«СИЗ» — листы PP/SIZ (одно имя на протокол);
-ID — с листа V. «В» — матрица V_PROF («Да») + текст из столбца B листа V; ID — по совпадению с B.
+Для записей с метаданными: «Б»/ПП/СИЗ — наименования с листа V (столбец B по 2464)
+по ID из заголовка V_PROF (листы B/PP/SIZ необязательны); ID программы — столбец A листа V.
+«В» — матрица V_PROF («Да») + текст из столбца B листа V; ID — по совпадению с B.
 Должность — из persons_raw журнала или Excel по ФИО; для программы «В» — должность из протокола.
 Старые записи без meta — одна строка с полем topic.
 СНИЛС в шаблоне — из файла сотрудников по ФИО (в meta может быть снимок для справки).
@@ -38,6 +39,12 @@ from excel_data_cache import (
 from v_program_registry_match import match_v_registry_fragment
 
 _log = logging.getLogger(__name__)
+
+
+def default_mintrud_export_filename(when: date | None = None) -> str:
+    """Имя файла шаблона Минтруда с датой формирования: mintrud_shablon_ГГГГММДД.xlsx."""
+    day = when or date.today()
+    return f"mintrud_shablon_{day.strftime('%Y%m%d')}.xlsx"
 
 
 def _registry_title_and_id_from_v(
@@ -625,6 +632,8 @@ def build_export_rows(
     name_s = (employer_name or "").strip()
     inn2_s = (inn_org2 or "").strip()
     org2_s = (org2_name or "").strip()
+    # СНИЛС и должности — только из Data_base (список или путь), не из реестра Минтруда
+    employees = _resolve_employees_list(employees, employees_excel_path)
     lookup = build_snils_position_lookup(employees)
     emp_excel = (
         Path(employees_excel_path).expanduser().resolve()
@@ -636,6 +645,7 @@ def build_export_rows(
         if programs_excel_path is not None
         else None
     )
+    # ID программы — с листа V Programs_base (не из выгрузки «Реестр обученных»)
     catalog_path = (
         prog_excel
         if prog_excel is not None and prog_excel.is_file()
@@ -796,6 +806,38 @@ def build_export_rows(
                                     registry_id=gid,
                                 )
                             )
+                    elif parse_program_key(key) == ProgramKey.A:
+                        raw_title = ""
+                        if catalog_path is not None and catalog_path.is_file():
+                            from excel_data_cache import get_cached_a_program_title
+
+                            raw_title = get_cached_a_program_title(catalog_path).strip()
+                        if not raw_title:
+                            raw_title = titles_map.get(key, "").strip()
+                        if not raw_title:
+                            continue
+                        pname, gid = _registry_title_and_id_from_v(raw_title, v_rows)
+                        if not pname:
+                            pname = raw_title
+                        out.append(
+                            _make_row(
+                                rid=rid,
+                                ln=ln,
+                                fn=fn,
+                                pt=pt,
+                                snils=snils,
+                                position=position,
+                                date_s=date_s,
+                                proto_no=proto_no,
+                                tp=tp,
+                                inn_s=inn_s,
+                                name_s=name_s,
+                                inn2_s=inn2_s,
+                                org2_s=org2_s,
+                                program_name=pname,
+                                registry_id=gid,
+                            )
+                        )
                     elif parse_program_key(key) == ProgramKey.B:
                         raw_title = ""
                         if catalog_path is not None and catalog_path.is_file():

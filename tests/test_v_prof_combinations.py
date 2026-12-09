@@ -6,7 +6,10 @@ from __future__ import annotations
 import tkinter as tk
 import unittest
 
-from _bootstrap import setup_main_project_paths
+try:
+    from _bootstrap import setup_main_project_paths
+except ImportError:
+    from tests._bootstrap import setup_main_project_paths
 
 setup_main_project_paths()
 

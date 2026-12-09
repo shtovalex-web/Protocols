@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import hashlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -139,6 +141,11 @@ class TestUpdateInstaller(unittest.TestCase):
                 _launch_updated_exe_subprocess(exe, cwd=str(root))
             cmd = popen.call_args.args[0]
             self.assertEqual(cmd[0], str(exe))
+            if sys.platform == "win32":
+                self.assertEqual(
+                    popen.call_args.kwargs.get("creationflags"),
+                    subprocess.CREATE_NO_WINDOW,
+                )
 
 
 if __name__ == "__main__":

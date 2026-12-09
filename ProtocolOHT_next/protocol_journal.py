@@ -7,6 +7,7 @@ import csv
 import json
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -84,7 +85,7 @@ def save_protocol(
 ) -> int:
     """Сохранить запись журнала; при том же №/дате/виде/должности/ФИО — обновить, не дублировать."""
     kind = (protocol_kind or PROTOCOL_JOURNAL_KIND_OT).strip() or PROTOCOL_JOURNAL_KIND_OT
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         existing_id = _find_protocol_journal_id_for_update(
             conn,
             protocol_kind=kind,
@@ -205,7 +206,7 @@ def get_protocols_journal_display(protocol_kind: str | None = None) -> list[dict
 def purge_duplicate_protocol_journal_rows(db_path: Path | None = None) -> int:
     """Удалить из БД старые дубликаты журнала, оставив запись с наибольшим id."""
     path = db_path if db_path is not None else database_path()
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute(
             "SELECT id, fio, date, export_meta_json, protocol_kind FROM protocols"
@@ -229,7 +230,7 @@ def purge_duplicate_protocol_journal_rows(db_path: Path | None = None) -> int:
 
 
 def get_all_protocols(protocol_kind: str | None = None) -> list[dict[str, Any]]:
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         conn.row_factory = sqlite3.Row
         if protocol_kind == PROTOCOL_JOURNAL_KIND_TECH:
             cur = conn.execute(
@@ -267,7 +268,7 @@ def clear_protocol_journal(protocol_kind: str | None = None) -> int:
     Удаляет строки журнала protocols.
     protocol_kind None — все записи; OT — только охрана труда (и старые без вида); TECH — только тех. протоколы.
     """
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         if protocol_kind == PROTOCOL_JOURNAL_KIND_TECH:
             conn.execute(
                 "DELETE FROM protocols WHERE protocol_kind = ?",
@@ -551,7 +552,7 @@ def fetch_protocol_journal_rows_by_date(
 ) -> list[dict[str, Any]]:
     ds = (date_str or "").strip()
     kind = (journal_kind or PROTOCOL_JOURNAL_KIND_OT).strip() or PROTOCOL_JOURNAL_KIND_OT
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         conn.row_factory = sqlite3.Row
         if kind == PROTOCOL_JOURNAL_KIND_TECH:
             cur = conn.execute(
@@ -572,7 +573,7 @@ def fetch_protocol_journal_rows_by_date(
 def delete_protocol_journal_rows_by_ids(ids: list[int]) -> int:
     if not ids:
         return 0
-    with sqlite3.connect(database_path()) as conn:
+    with closing(sqlite3.connect(database_path())) as conn:
         # Плейсхолдеры только «?»; сами id передаются отдельно (не SQL-инъекция).
         ph = ",".join("?" * len(ids))
         conn.execute("DELETE FROM protocols WHERE id IN (" + ph + ")", ids)  # nosec B608

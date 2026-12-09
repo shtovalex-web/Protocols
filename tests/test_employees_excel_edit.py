@@ -110,6 +110,33 @@ class TestEmployeesExcelEdit(unittest.TestCase):
             out = employees_workbook_writable_path(bundled)
         self.assertEqual(out, user / "Data_base.xlsx")
 
+    def test_writable_path_never_qt_bundled_forms(self) -> None:
+        """Правки не пишутся в ui_pyside6/Формы — только в forms_qt."""
+        from employees_io import (
+            EMPLOYEES_EXCEL_FILENAME,
+            employees_workbook_writable_path,
+            remap_qt_bundled_forms_path,
+        )
+        from ui_pyside6.app.services.forms_catalog import forms_root
+
+        forms = forms_root()
+        ods = forms / "0.2.0-mvp" / "Data_base.ods"
+        if not ods.is_file():
+            self.skipTest("нет bundled Data_base.ods")
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "forms_qt" / "0.2.0-mvp"
+            work.mkdir(parents=True)
+            with mock.patch(
+                "ui_pyside6.app.services.forms_catalog.ensure_qt_forms_workdir",
+                return_value=work,
+            ):
+                out = employees_workbook_writable_path(ods)
+                remapped = remap_qt_bundled_forms_path(ods)
+            self.assertEqual(out, work / EMPLOYEES_EXCEL_FILENAME)
+            self.assertEqual(remapped, work / ods.name)
+            self.assertNotIn("Формы", str(out))
+            self.assertNotIn("Формы", str(remapped))
+
     def test_employee_rows_for_excel_add_splits_profession2(self) -> None:
         rec = EmployeeRecord(
             fio="A",
@@ -318,9 +345,10 @@ class TestBackupRotation(unittest.TestCase):
             for i in range(3):
                 path.write_text(f"v{i + 1}", encoding="utf-8")
                 _backup_workbook_before_edit(path, keep=3)
-            primary = path.with_name("Data_base_before_edit.xlsx")
-            b1 = path.with_name("Data_base_before_edit.1.xlsx")
-            b2 = path.with_name("Data_base_before_edit.2.xlsx")
+            backup_dir = path.parent / "before_edit"
+            primary = backup_dir / "Data_base_before_edit.xlsx"
+            b1 = backup_dir / "Data_base_before_edit.1.xlsx"
+            b2 = backup_dir / "Data_base_before_edit.2.xlsx"
             self.assertTrue(primary.is_file())
             self.assertTrue(b1.is_file())
             self.assertTrue(b2.is_file())

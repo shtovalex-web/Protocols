@@ -10,7 +10,6 @@ import traceback
 from datetime import datetime
 
 from app_paths import application_error_log_path
-from tkinter import messagebox
 
 
 _error_journal_lock = threading.Lock()
@@ -61,18 +60,27 @@ def append_error_journal(
         pass
 
 
-def install_app_error_logging() -> None:
-    """Вызывать один раз при старте: лог для окон ошибок и необработанных исключений."""
-    orig_showerror = messagebox.showerror
+def install_app_error_logging(*, hook_tk_messagebox: bool = True) -> None:
+    """Вызывать один раз при старте: лог для окон ошибок и необработанных исключений.
 
-    def showerror_with_journal(title=None, message=None, **kw):
-        append_error_journal(
-            str(title if title is not None else "Ошибка"),
-            str(message if message is not None else ""),
-        )
-        return orig_showerror(title, message, **kw)
+    ``hook_tk_messagebox=False`` — для Qt (без привязки к tkinter.messagebox).
+    """
+    if hook_tk_messagebox:
+        try:
+            from tkinter import messagebox
+        except ImportError:
+            messagebox = None  # type: ignore[assignment]
+        if messagebox is not None:
+            orig_showerror = messagebox.showerror
 
-    messagebox.showerror = showerror_with_journal  # type: ignore[method-assign]
+            def showerror_with_journal(title=None, message=None, **kw):
+                append_error_journal(
+                    str(title if title is not None else "Ошибка"),
+                    str(message if message is not None else ""),
+                )
+                return orig_showerror(title, message, **kw)
+
+            messagebox.showerror = showerror_with_journal  # type: ignore[method-assign]
 
     orig_excepthook = sys.__excepthook__
 

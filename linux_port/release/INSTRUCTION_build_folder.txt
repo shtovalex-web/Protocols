@@ -1,0 +1,41 @@
+ProtocolOOT — краткая памятка (Linux)
+=====================================
+
+Полная инструкция: data/docs/ (ПОДРОБНАЯ_ИНСТРУКЦИЯ…, FAQ, журнал доработок).
+Шаблоны форм: data/forms_qt/. Служебное: data/templates/. Папку _internal/ не трогайте.
+Значок: у файла ProtocolOOT_qt часто системная «шестерёнка» (так у ELF на Linux).
+Запускайте ProtocolOOT.desktop или ./install_desktop_shortcut.sh — там будет ваша картинка.
+
+
+Запуск (Qt onedir)
+------------------
+В терминале из папки программы:
+
+  chmod +x ProtocolOOT_qt
+  ./ProtocolOOT_qt
+
+Или из комплекта сборки после ./build.sh:
+
+  ./run_built.sh
+
+При ошибке GUI смотрите qt_launch_error.log рядом с ProtocolOOT_qt.
+При первом запуске создаются protocols.db, Protokol/, Mintrud/ и др.
+
+
+Состав комплекта
+----------------
+  • ProtocolOOT_qt — программа
+  • _internal/ — библиотеки Python/Qt (не удалять)
+  • data/ — FAQ, инструкции, forms_qt/<версия>/
+  • INSTRUCTION_build_folder.txt — эта памятка
+
+Переносите на другой ПК всю папку целиком: ProtocolOOT_qt + _internal + data/.
+
+
+PDF с оформлением DOCX
+----------------------
+На целевом ПК нужен LibreOffice:
+
+  sudo apt install libreoffice-writer fonts-dejavu-core fonts-liberation
+
+Упрощённый PDF из предпросмотра использует системные шрифты DejaVu / Liberation.

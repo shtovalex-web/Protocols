@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Сведения о приложении для окна «О программе» и заголовка окна.
 
-Логотип и значок окон — вшитые PNG в protocol_embedded_assets.py (перегенерация: tools/_gen_embedded_png.py).
+Общий модуль для tk и Qt (без зависимости от archive/tk_ui).
+Логотип tk — protocol_embedded_assets.py.
 """
 
 from __future__ import annotations
@@ -10,17 +11,13 @@ import re
 import webbrowser
 from urllib.parse import quote
 
-import tkinter as tk
-
-from ui_theme import Colors
-
 # Коротко — в заголовке окна и панели задач (не обрезается).
 APP_WINDOW_TITLE = "ProtocolOOT — протоколы ОТ"
 # Полное название — в «О программе» и документации.
 APP_FULL_NAME = "Программа для формирования протоколов проверки знаний по охране труда"
 # Отредактируйте перед распространением сборки.
 # При смене версии дополните bundle/ЖУРНАЛ_ДОРАБОТОК.md
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.6.0"
 APP_DEVELOPER_NAME = "Шитов Алексей Александрович"
 APP_DEVELOPER_ROLE = "разработка и сопровождение"
 APP_DEVELOPER_ORG = ""
@@ -82,8 +79,15 @@ def format_application_about_text() -> str:
     return "\n".join(_about_plain_lines())
 
 
-def populate_application_about_text(widget: tk.Text) -> None:
-    """Заполняет виджет «О программе»; e-mail — кликабельная ссылка mailto:."""
+def populate_application_about_text(widget) -> None:
+    """Заполняет tk.Text «О программе»; e-mail — кликабельная ссылка mailto:.
+
+    ``import tkinter`` — только здесь, чтобы Qt мог читать константы без tk.
+    """
+    import tkinter as tk
+
+    from ui_theme import Colors
+
     widget.configure(state="normal")
     widget.delete("1.0", "end")
     contact = (APP_DEVELOPER_CONTACT or "").strip()
