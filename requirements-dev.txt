@@ -2,5 +2,9 @@
 #   py -m pip install -r requirements-dev.txt
 #   py -m ruff check .
 #   py -m bandit -r ProtocolOHT_next main.py app_paths.py -ll
+#
+# Прод-приложение (tkinter 1.5.5) ставится из requirements.txt — без PySide6.
+# Qt-каркас: py -3 -m ui_pyside6.app  (см. ui_pyside6/requirements-qt.txt)
 ruff>=0.8.0
 bandit>=1.7.0
+PySide6>=6.6

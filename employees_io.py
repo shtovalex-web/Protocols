@@ -82,6 +82,24 @@ def _is_path_under_office_cache(path: Path) -> bool:
         return False
 
 
+def remap_qt_bundled_forms_path(path: Path) -> Path:
+    """Путь из ``ui_pyside6/Формы/`` → тот же файл в ``forms_qt/<версия>/``.
+
+    Исходный комплект форм только для поставки; рабочие чтение/запись — workdir.
+    """
+    src = Path(path)
+    try:
+        from ui_pyside6.app.services.forms_catalog import (
+            ensure_qt_forms_workdir,
+            forms_root,
+        )
+
+        src.resolve().relative_to(forms_root().resolve())
+    except (ValueError, ImportError, OSError):
+        return src
+    return ensure_qt_forms_workdir() / src.name
+
+
 def employees_workbook_writable_path(path: Path) -> Path:
     """
     Куда сохранять правки сотрудников.
@@ -91,7 +109,7 @@ def employees_workbook_writable_path(path: Path) -> Path:
     Для ``.ods``/``.xls`` — соседний ``.xlsx``; если путь уже из кэша — ``Data_base.xlsx``
     в каталоге данных пользователя.
     """
-    path = Path(path)
+    path = remap_qt_bundled_forms_path(Path(path))
     if _is_path_under_office_cache(path):
         from app_paths import application_user_dir
 
@@ -117,6 +135,66 @@ def employees_workbook_writable_path(path: Path) -> Path:
     if suf:
         return path.with_suffix(".xlsx")
     return path.with_name(f"{path.name}.xlsx")
+
+
+def ensure_employees_workbook_for_edit(path: Path) -> Path:
+    """Рабочий ``.xlsx`` для правок: при ODS/XLS — копия содержимого, не пустой шаблон.
+
+    Если соседний xlsx есть, но беднее исходного ODS — перезаписывает из ODS.
+    Если исходник уже xlsx — он же.
+    Иначе создаёт пустой шаблон Data_base.
+    """
+    src = Path(path)
+    dest = employees_workbook_writable_path(src)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_file() and src.suffix.lower() in (".ods", ".xls"):
+        need_seed = not dest.is_file()
+        if dest.is_file():
+            n_dest = _count_employees_best_effort(dest)
+            n_src = _count_employees_best_effort(src)
+            need_seed = n_src > n_dest
+        if need_seed:
+            converted = _workbook_path_for_openpyxl(src)
+            if converted.resolve() != dest.resolve():
+                shutil.copy2(converted, dest)
+            elif not dest.is_file():
+                shutil.copy2(converted, dest)
+        return dest
+    if dest.is_file():
+        return dest
+    if src.is_file() and src.suffix.lower() in (".xlsx", ".xlsm"):
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
+        return dest if dest.is_file() else src
+    write_template_data_base_workbook(dest)
+    return dest
+
+
+def _count_employees_best_effort(path: Path) -> int:
+    """Число сотрудников для выбора источника; при ошибке чтения — ``-1``."""
+    try:
+        return len(load_employees_from_excel(path))
+    except Exception:
+        return -1
+
+
+def employees_workbook_read_path(path: Path) -> Path:
+    """Файл для чтения списка: рабочий xlsx после правок, иначе исходный путь.
+
+    Двойной комплект ODS+XLSX: если соседний ``.xlsx`` беднее ODS (типичный
+    шаблон Excel рядом с полной базой AlterOffice) — читаем ODS.
+    """
+    src = Path(path)
+    writable = employees_workbook_writable_path(src)
+    if not writable.is_file() or writable.resolve() == src.resolve():
+        return src
+    if src.suffix.lower() not in (".ods", ".xls") or not src.is_file():
+        return writable
+    n_xlsx = _count_employees_best_effort(writable)
+    n_ods = _count_employees_best_effort(src)
+    if n_ods > n_xlsx:
+        return src
+    return writable
 
 
 PROGRAM_WORKBOOK_CANONICAL_SHEETS: tuple[str, ...] = (
@@ -617,29 +695,34 @@ def _tech_v_column_map(header_row: tuple[Any, ...]) -> dict[str, int] | None:
     return None
 
 
-def load_all_tech_v_programs_from_excel(path: Path) -> list[TechVProgramInfo]:
-    """
-    Все строки листа Tech_V с непустым наименованием программы (сверху вниз).
-    Заголовки и столбцы — как у load_tech_v_program_from_excel.
-    """
-    try:
-        from openpyxl import load_workbook
-    except ImportError as e:
-        raise EmployeeExcelError(
-            "Не установлен пакет openpyxl. Выполните в папке проекта:\n  pip install openpyxl"
-        ) from e
+def _tech_v_sibling_fallback_paths(path: Path) -> list[Path]:
+    """Если открыт Programs_base_OT без Tech_V — брать лист из соседнего Programs_base.*."""
+    name = path.name.lower()
+    if "programs_base_ot" not in name:
+        return []
+    folder = path.parent
+    out: list[Path] = []
+    seen: set[str] = set()
+    for ext in (".ods", ".xlsx", ".xlsm"):
+        cand = folder / f"Programs_base{ext}"
+        try:
+            if not cand.is_file():
+                continue
+            key = str(cand.resolve())
+            if key == str(path.resolve()) or key in seen:
+                continue
+            seen.add(key)
+            out.append(cand)
+        except OSError:
+            continue
+    return out
 
-    if not path.is_file():
-        raise EmployeeExcelError(f"Файл программ не найден:\n{path}")
 
-    path = _workbook_path_for_openpyxl(path)
+def _load_tech_v_rows_from_workbook_path(path: Path) -> list[TechVProgramInfo]:
+    """Читает Tech_V из уже подготовленного для openpyxl пути (без sibling-fallback)."""
+    from openpyxl import load_workbook
 
-    try:
-        wb = load_workbook(path, read_only=True, data_only=True)
-    except Exception as e:
-        raise EmployeeExcelError(
-            f"Не удалось открыть файл программ:\n{path}\n\n{type(e).__name__}: {e}"
-        ) from e
+    wb = load_workbook(path, read_only=True, data_only=True)
     try:
         ws = _pick_tech_v_worksheet(wb)
         rows = [tuple(r) for r in ws.iter_rows(values_only=True)]
@@ -673,18 +756,50 @@ def load_all_tech_v_programs_from_excel(path: Path) -> list[TechVProgramInfo]:
 
         if not out:
             raise EmployeeExcelError(
-                f"На листе «{TECH_V_SHEET_NAME}» нет строки с наименованием программы (столбец программы пуст).\n{path}"
+                f"На листе «{TECH_V_SHEET_NAME}» нет строки с наименованием программы "
+                f"(столбец программы пуст).\n{path}"
             )
         return out
-    except EmployeeExcelError:
-        raise
-    except Exception as e:
-        _logger.exception("Ошибка чтения Tech_V: %s", path)
-        raise EmployeeExcelError(
-            f"Ошибка при чтении листа Tech_V:\n{path}\n\n{type(e).__name__}: {e}"
-        ) from e
     finally:
         wb.close()
+
+
+def load_all_tech_v_programs_from_excel(path: Path) -> list[TechVProgramInfo]:
+    """
+    Все строки листа Tech_V с непустым наименованием программы (сверху вниз).
+    Заголовки и столбцы — как у load_tech_v_program_from_excel.
+    Для Programs_base_OT без Tech_V — соседний Programs_base.* в той же папке.
+    """
+    try:
+        from openpyxl import load_workbook  # noqa: F401
+    except ImportError as e:
+        raise EmployeeExcelError(
+            "Не установлен пакет openpyxl. Выполните в папке проекта:\n  pip install openpyxl"
+        ) from e
+
+    if not path.is_file():
+        raise EmployeeExcelError(f"Файл программ не найден:\n{path}")
+
+    primary = _workbook_path_for_openpyxl(path)
+    candidates = [primary] + [
+        _workbook_path_for_openpyxl(p) for p in _tech_v_sibling_fallback_paths(path)
+    ]
+    last_err: EmployeeExcelError | None = None
+    for cand in candidates:
+        try:
+            return _load_tech_v_rows_from_workbook_path(cand)
+        except EmployeeExcelError as e:
+            last_err = e
+            continue
+        except Exception as e:
+            _logger.exception("Ошибка чтения Tech_V: %s", cand)
+            last_err = EmployeeExcelError(
+                f"Ошибка при чтении листа Tech_V:\n{cand}\n\n{type(e).__name__}: {e}"
+            )
+            continue
+    if last_err is not None:
+        raise last_err
+    raise EmployeeExcelError(f"Не удалось прочитать лист Tech_V:\n{path}")
 
 
 def load_tech_v_program_from_excel(path: Path) -> TechVProgramInfo:
@@ -1271,15 +1386,44 @@ def _copy_excel_row(ws_src: Any, src_row: int, ws_dst: Any, dst_row: int, max_co
         ws_dst.cell(row=dst_row, column=c, value=ws_src.cell(row=src_row, column=c).value)
 
 
-def _backup_workbook_before_edit(path: Path, *, keep: int = 5) -> Path | None:
-    """Копия перед правкой; хранит до ``keep`` файлов ``*_before_edit`` / ``*_before_edit.N``."""
+def _backup_workbook_before_edit(path: Path, *, keep: int = 3) -> Path | None:
+    """Копия перед правкой в подпапке ``before_edit/`` (до ``keep`` версий).
+
+    Старые ``*_before_edit*`` рядом с книгой переносятся в эту папку.
+    """
     path = Path(path)
     if not path.is_file():
         return None
     keep = max(1, int(keep))
-    primary = path.with_name(f"{path.stem}_before_edit{path.suffix}")
+    backup_dir = path.parent / "before_edit"
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        backup_dir = path.parent
+
+    # Перенести legacy-копии из каталога книги в before_edit/
+    legacy_primary = path.with_name(f"{path.stem}_before_edit{path.suffix}")
+    legacy_pattern = f"{path.stem}_before_edit*{path.suffix}"
+    for legacy in sorted(path.parent.glob(legacy_pattern)):
+        if legacy.parent.resolve() == backup_dir.resolve():
+            continue
+        target = backup_dir / legacy.name
+        try:
+            if target.is_file():
+                # уже есть в папке — убрать дубль рядом с книгой
+                legacy.unlink(missing_ok=True)
+            else:
+                legacy.replace(target)
+        except OSError:
+            try:
+                shutil.copy2(legacy, target)
+                legacy.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    primary = backup_dir / f"{path.stem}_before_edit{path.suffix}"
     slots = [primary] + [
-        path.with_name(f"{path.stem}_before_edit.{i}{path.suffix}")
+        backup_dir / f"{path.stem}_before_edit.{i}{path.suffix}"
         for i in range(1, keep)
     ]
     # Сдвиг в сторону «старее»: slots[i-1] → slots[i]
@@ -1300,6 +1444,15 @@ def _backup_workbook_before_edit(path: Path, *, keep: int = 5) -> Path | None:
                 prev.unlink(missing_ok=True)
             except OSError:
                 pass
+    # Удалить версии старше keep
+    for stale in backup_dir.glob(f"{path.stem}_before_edit.*{path.suffix}"):
+        try:
+            # Data_base_before_edit.3.xlsx → index 3
+            num_part = stale.name[len(f"{path.stem}_before_edit.") : -len(path.suffix)]
+            if num_part.isdigit() and int(num_part) >= keep:
+                stale.unlink(missing_ok=True)
+        except OSError:
+            pass
     shutil.copy2(path, primary)
     return primary
 

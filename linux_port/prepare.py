@@ -52,6 +52,10 @@ SKIP_DIR_NAMES = {
     "Mintrud",
     "local",
     "ib_review",
+    # ПДн / рабочие данные — не копировать в комплект
+    "import",
+    "before_edit",
+    ".office_cache",
 }
 
 
@@ -145,9 +149,14 @@ def prepare() -> int:
     _copy_port_meta()
     _purge_pycache(APP_DIR)
 
+    from sanitize_pdn import sanitize_app_dir
+
+    pdn_actions = sanitize_app_dir(APP_DIR)
+
     print(f"Linux-копия подготовлена: {APP_DIR}")
     print(f"  Оверлеев: {overlays}")
     print(f"  Текстовых патчей UI: {patches}")
+    print(f"  Очистка ПДн/БД: {len(pdn_actions)} действий")
     print()
     print("Дальше на Linux:")
     print("  cd linux_port && ./install_deps.sh && ./run.sh")

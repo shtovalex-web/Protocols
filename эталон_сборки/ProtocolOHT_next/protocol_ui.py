@@ -7,9 +7,10 @@ import os
 import sqlite3
 import sys
 import traceback
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import tkinter as tk
 import tkinter.font as tkfont
@@ -41,6 +42,7 @@ from commission_admin import (
 )
 from employees_io import (
     EMPLOYEES_EXCEL_FILENAME,
+    ArchivedEmployeeEntry,
     EmployeeExcelError,
     EmployeeRecord,
     PROGRAMS_EXCEL_FILENAME,
@@ -51,8 +53,8 @@ from employees_io import (
     format_fio_filename_surname_initials,
     listbox_label_for_employee,
     listbox_subdivision_header,
-    load_archived_employees_from_excel,
-    restore_employees_from_archive,
+    load_archived_employee_entries_from_excel,
+    restore_archived_employee_entries,
     subdivision_group_key,
     load_all_tech_v_programs_from_excel,
     load_employees_from_excel,
@@ -155,6 +157,7 @@ from protocol_paths import (
 from protocol_app_info import APP_FULL_NAME, APP_WINDOW_TITLE, populate_application_about_text
 from protocol_embedded_assets import embedded_logo_png_bytes
 from protocol_recovery import export_recovery_templates_to_folder
+from russian_genitive import maybe_warn_missing_morphology
 from ui_theme import (
     UI,
     Colors,
@@ -346,17 +349,19 @@ class ProtocolApp(tk.Tk):
         self._build_menu()
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._on_app_quit)
-        self._setup_admin_window()
-        self._refresh_technical_template_labels()
+        # Окно настроек создаём уже после deiconify главного — иначе на Windows
+        # Toplevel, созданный при withdraw родителя, часто оказывается «за» развёрнутым окном.
         self._ensure_bundle_templates_protected()
-        self._try_autoload_employees()
-        self._refresh_employees_file_label()
-        self._refresh_programs_file_label()
         self._bind_keyboard_shortcuts()
         install_clipboard_support(self)
         self._sync_status_bar()
         self.update_idletasks()
         self.deiconify()
+        self._setup_admin_window()
+        self._refresh_technical_template_labels()
+        self._try_autoload_employees()
+        self._refresh_employees_file_label()
+        self._refresh_programs_file_label()
         self.after_idle(
             lambda: apply_startup_geometry(
                 self,
@@ -578,12 +583,20 @@ class ProtocolApp(tk.Tk):
         wdg.minsize(min(req_w, width), min(req_h, height))
         if win is not None and win is not self:
             self.update_idletasks()
-            x = self.winfo_rootx() + max(0, (self.winfo_width() - width) // 2)
-            y = self.winfo_rooty() + 32
-            if y + height > sh - 8:
+            # У развёрнутого главного окна rootx/rooty часто отрицательные — не ставим
+            # дочернее «за край» и не прячем под полноэкранный родитель.
+            if window_appears_maximized_or_fullscreen(self):
+                x = max(0, (sw - width) // 2)
                 y = max(0, (sh - height) // 2)
-            if x + width > sw - 8:
-                x = max(0, sw - width - 8)
+            else:
+                x = self.winfo_rootx() + max(0, (self.winfo_width() - width) // 2)
+                y = self.winfo_rooty() + 32
+                if y + height > sh - 8:
+                    y = max(0, (sh - height) // 2)
+                if x + width > sw - 8:
+                    x = max(0, sw - width - 8)
+                x = max(0, x)
+                y = max(0, y)
         else:
             x = max(0, (sw - width) // 2)
             y = max(0, (sh - height) // 2)
@@ -632,16 +645,45 @@ class ProtocolApp(tk.Tk):
 
     def _make_modal(self, win: tk.Toplevel, *, parent: tk.Misc | None = None) -> None:
         par = parent if parent is not None else self
+        try:
+            win.deiconify()
+            win.state("normal")
+        except tk.TclError:
+            pass
         win.transient(par)
+        # Снять чужой grab (другое модальное окно), иначе новое не выходит наверх.
+        try:
+            cur = win.grab_current()
+            if cur is not None and cur is not win:
+                cur.grab_release()
+        except tk.TclError:
+            pass
         try:
             win.grab_set()
         except tk.TclError:
             pass
-        win.lift()
+        try:
+            win.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        win.lift(par)
         try:
             win.focus_force()
         except tk.TclError:
             pass
+        # Краткий topmost: вытащить поверх развёрнутого главного, затем обычный z-order.
+        def _clear_topmost() -> None:
+            try:
+                if win.winfo_exists():
+                    win.attributes("-topmost", False)
+                    win.lift(par)
+            except tk.TclError:
+                pass
+
+        try:
+            win.after(80, _clear_topmost)
+        except tk.TclError:
+            _clear_topmost()
 
     def _release_modal(self, win: tk.Misc | None) -> None:
         if win is None:
@@ -1250,11 +1292,12 @@ class ProtocolApp(tk.Tk):
             style="Accent.TButton",
         )
         self.btn_generate.grid(row=0, column=0, sticky=tk.EW, padx=(0, 6), pady=(0, 4))
-        ttk.Button(
+        self.btn_generate_folder = ttk.Button(
             bottom_lf,
             text="По одному на каждого → в папку…",
             command=self.generate_protocol_per_employee_to_folder,
-        ).grid(row=0, column=1, sticky=tk.EW, padx=(0, 6), pady=(0, 4))
+        )
+        self.btn_generate_folder.grid(row=0, column=1, sticky=tk.EW, padx=(0, 6), pady=(0, 4))
         self.btn_refresh_mintrud_registry = ttk.Button(
             bottom_lf,
             text="Обновить из реестра Минтруд",
@@ -1394,6 +1437,12 @@ class ProtocolApp(tk.Tk):
             self.after(80, self._show_preview_toplevel)
 
     def _setup_admin_window(self) -> None:
+        if self._admin_win is not None:
+            try:
+                if self._admin_win.winfo_exists():
+                    return
+            except tk.TclError:
+                self._admin_win = None
         win = self._themed_toplevel()
         win.title("Администрирование — настройки и данные")
         win.withdraw()
@@ -1405,14 +1454,21 @@ class ProtocolApp(tk.Tk):
 
     def _open_admin_window(self) -> None:
         if self._admin_win is None:
+            self._setup_admin_window()
+        if self._admin_win is None:
             return
         self._refresh_mintrud_registry_label(verify_access=True)
         self._refresh_employees_file_label()
         self._refresh_programs_file_label()
         self._refresh_technical_template_labels()
-        self._admin_win.deiconify()
+        try:
+            self._admin_win.deiconify()
+            self._admin_win.state("normal")
+        except tk.TclError:
+            pass
         self._fit_window_geometry(self._admin_win, margin_x=32, margin_y=56, min_w=520, min_h=420)
         self._make_modal(self._admin_win)
+        self._register_clipboard_for_window(self._admin_win)
 
     def _close_admin_window(self) -> None:
         if self._admin_win is not None:
@@ -1443,6 +1499,7 @@ class ProtocolApp(tk.Tk):
         self._apply_ui_color_scheme()
 
     def _open_commission_window(self) -> None:
+        maybe_warn_missing_morphology(self)
         if self._commission_win is not None and self._commission_win.winfo_exists():
             self._commission_win.deiconify()
             self._make_modal(self._commission_win)
@@ -2642,6 +2699,8 @@ class ProtocolApp(tk.Tk):
         self.lbl_template.configure(text=self._template_status_text())
 
     def _refresh_employees_file_label(self) -> None:
+        if not hasattr(self, "lbl_employees_file"):
+            return
         p = self._employees_file_resolved()
         src = (
             "выбранный файл"
@@ -2903,28 +2962,46 @@ class ProtocolApp(tk.Tk):
         except EmployeeExcelError as e:
             messagebox.showerror("Сотрудники Excel", str(e), parent=self)
             return
-        self._after_employees_excel_changed(action_note=f"В архив перенесено записей: {n}.")
+        note = f"В архив перенесено записей: {n}."
+        if n < len(chosen):
+            missing = len(chosen) - n
+            messagebox.showwarning(
+                "Архив",
+                f"Перенесено {n} из {len(chosen)}. "
+                f"Не найдено в файле Excel: {missing} "
+                "(возможно, список устарел — нажмите «Обновить базы с диска»).",
+                parent=self,
+            )
+            note += f" Не найдено в файле: {missing}."
+        self._after_employees_excel_changed(action_note=note)
 
     def _open_employee_archive_dialog(self) -> None:
         path = self._employees_file_resolved()
         try:
-            archived = load_archived_employees_from_excel(path)
+            archived_entries = load_archived_employee_entries_from_excel(path)
         except EmployeeExcelError as e:
             messagebox.showerror("Архив сотрудников", str(e), parent=self)
             return
-        sort_employees_by_subdivision_then_fio(archived)
+        archived_entries.sort(
+            key=lambda e: (
+                (e.record.subdivision or "").strip().lower(),
+                (e.record.fio or "").strip().lower(),
+                e.row_num,
+            )
+        )
 
-        def on_restore(records: list[EmployeeRecord]) -> None:
+        def on_restore(entries: list[ArchivedEmployeeEntry]) -> bool:
             try:
-                n = restore_employees_from_archive(path, records)
+                n = restore_archived_employee_entries(path, entries)
             except EmployeeExcelError as e:
                 messagebox.showerror("Архив сотрудников", str(e), parent=self)
-                return
+                return False
             self._after_employees_excel_changed(action_note=f"Из архива восстановлено: {n}.")
+            return True
 
         EmployeeArchiveDialog(
             self,
-            archived,
+            archived_entries,
             on_restore=on_restore,
             themed_toplevel=self._themed_toplevel,
             make_modal=self._make_modal,
@@ -3413,7 +3490,62 @@ class ProtocolApp(tk.Tk):
             except tk.TclError:
                 pass
 
+    @contextmanager
+    def _generation_busy(self, message: str) -> Iterator[None]:
+        """Курсор ожидания, статус и блокировка кнопок на время тяжёлой операции (без фонового потока)."""
+        prev_status = self._status_var.get() if hasattr(self, "_status_var") else ""
+        widgets: list[tuple[ttk.Widget, str]] = []
+        for name in (
+            "btn_generate",
+            "btn_generate_folder",
+            "btn_save",
+            "btn_save_pdf",
+            "btn_refresh_mintrud_registry",
+        ):
+            w = getattr(self, name, None)
+            if w is None:
+                continue
+            try:
+                st = str(w.cget("state"))
+            except tk.TclError:
+                st = "!disabled"
+            widgets.append((w, st))
+            try:
+                w.state(["disabled"])
+            except tk.TclError:
+                pass
+        try:
+            self.configure(cursor="watch")
+        except tk.TclError:
+            pass
+        if hasattr(self, "_status_var"):
+            self._status_var.set(message)
+        self.update_idletasks()
+        try:
+            yield
+        finally:
+            try:
+                self.configure(cursor="")
+            except tk.TclError:
+                pass
+            for w, st in widgets:
+                try:
+                    if st in ("disabled", "Disabled"):
+                        w.state(["disabled"])
+                    else:
+                        w.state(["!disabled"])
+                except tk.TclError:
+                    pass
+            if hasattr(self, "_status_var"):
+                self._status_var.set(prev_status)
+                self._sync_status_bar()
+
     def generate_protocol(self) -> None:
+        with self._generation_busy("Формирование протокола…"):
+            self._generate_protocol_body()
+
+    def _generate_protocol_body(self) -> None:
+        maybe_warn_missing_morphology(self)
         theme = self.entry_theme.get().strip()
         date_str = self.entry_date.get().strip()
         protocol_no = self.entry_protocol_no.get().strip()
@@ -3547,6 +3679,10 @@ class ProtocolApp(tk.Tk):
             )
 
     def generate_protocol_per_employee_to_folder(self) -> None:
+        with self._generation_busy("Формирование файлов по сотрудникам…"):
+            self._generate_protocol_per_employee_to_folder_body()
+
+    def _generate_protocol_per_employee_to_folder_body(self) -> None:
         theme = self.entry_theme.get().strip()
         date_str = self.entry_date.get().strip()
         registry_no = self.entry_registry_no.get().strip()
@@ -3661,9 +3797,13 @@ class ProtocolApp(tk.Tk):
         last_no_str = ""
         last_emp = persons_raw[-1]
         table_warn = False
+        journal_db_errors: list[str] = []
         raw_selection_b = self._collect_table_persons()
+        total_emp = len(persons_raw)
 
         for i, emp in enumerate(persons_raw):
+            self._status_var.set(f"Формирование файлов: {i + 1}/{total_emp}…")
+            self.update_idletasks()
             n = base_no + i
             protocol_no = str(n)
             last_no_str = protocol_no
@@ -3736,8 +3876,10 @@ class ProtocolApp(tk.Tk):
                         export_meta_json=meta_json,
                         protocol_kind=j_kind,
                     )
-                except sqlite3.Error:
-                    pass
+                except sqlite3.Error as e:
+                    journal_db_errors.append(
+                        f"{(emp.fio or '').strip() or '?'}: {e}"
+                    )
             except (ProtocolTemplateError, ValueError) as e:
                 messagebox.showerror(
                     "Ошибка",
@@ -3780,6 +3922,17 @@ class ProtocolApp(tk.Tk):
                 self._table_fill_warning_text(),
                 parent=self,
             )
+        if journal_db_errors:
+            lim = 8
+            body = "\n".join(journal_db_errors[:lim])
+            if len(journal_db_errors) > lim:
+                body += f"\n… и ещё {len(journal_db_errors) - lim}."
+            messagebox.showwarning(
+                "База данных",
+                "Файлы DOCX сохранены, но часть записей не удалось записать в журнал:\n"
+                + body,
+                parent=self,
+            )
         messagebox.showinfo(
             "Готово",
             f"Сохранено файлов DOCX: {n_ok}.\nПапка:\n{out_dir}\n\n"
@@ -3808,6 +3961,16 @@ class ProtocolApp(tk.Tk):
         if not path:
             return
 
+        with self._generation_busy("Сохранение PDF…"):
+            self._save_to_pdf_body(path, content, protocol_no, date_str)
+
+    def _save_to_pdf_body(
+        self,
+        path: str,
+        content: str,
+        protocol_no: str,
+        date_str: str,
+    ) -> None:
         tpl = self._active_protocol_template_path()
         is_docx_tpl = is_word_protocol_template(tpl)
         theme = self.entry_theme.get().strip()

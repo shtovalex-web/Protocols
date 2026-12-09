@@ -223,6 +223,14 @@ def _docx_to_pdf_via_word_com(docx_path: Path, pdf_path: Path) -> None:
 
 
 def _libreoffice_executable() -> str | None:
+    try:
+        from bundle_integration import find_office_suite_soffice
+
+        found = find_office_suite_soffice()
+        if found:
+            return found
+    except Exception:
+        pass
     for name in ("libreoffice", "soffice"):
         found = shutil.which(name)
         if found:
@@ -234,7 +242,8 @@ def _docx_to_pdf_via_libreoffice(docx_path: Path, pdf_path: Path) -> None:
     lo = _libreoffice_executable()
     if not lo:
         raise RuntimeError(
-            "LibreOffice не найден в PATH. Установите, например:\n"
+            "Не найден soffice (AlterOffice / LibreOffice) в PATH.\n"
+            "Задайте PROTOCOLOOT_SOFFICE или установите, например:\n"
             "  sudo apt install libreoffice-writer"
         )
     docx_path = docx_path.resolve()

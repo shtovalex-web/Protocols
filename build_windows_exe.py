@@ -65,6 +65,7 @@ _PYI_HIDDEN = [
     "program_keys",
     "clipboard_ui",
     "commission_admin",
+    "commission_admin_ui",
     "employees_io",
     "excel_data_cache",
     "docx_template_protection",
@@ -463,6 +464,8 @@ def main() -> int:
         args.append(f"--collect-submodules={pkg}")
     args.append("--collect-all=tkinter")
     args.append(f"--runtime-hook={ROOT / 'tools' / 'pyi_rth_tkinter.py'}")
+    # python-docx templates (default-header.xml и др.) — иначе FileNotFoundError при колонтитулах
+    args.append("--collect-data=docx")
     # Проверено выше: pymorphy3 + словари обязательны для сборки.
     args.append("--collect-data=pymorphy3_dicts_ru")
     try:

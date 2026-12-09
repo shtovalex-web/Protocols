@@ -9,13 +9,16 @@
 2) иначе нормализованное ФИО;
 3) номер протокола — отбор по колонке «номер протокола» (гибкое совпадение);
 4) должность — только для блока программы «Б»: при указанной должности сотрудника в реестре должна
-   совпасть колонка «Должность»; иначе № из файла не подставляется. Для ПП, СИЗ и «В» фильтр по должности
-   не применяется.
+   совпасть колонка «Должность»; иначе № из файла не подставляется. При совмещении у «Б» — отдельная
+   строка таблицы на каждую должность, поиск № идёт по должности этой строки (не по лицевой части).
+   Для ПП, СИЗ и «В» фильтр по должности не применяется.
 
 Номера для ячеек «результат»:
 - в каждый блок попадают только строки реестра, у которых «Программа обучения» согласуется с программой этого блока;
 - блок «В»: позиции 1., 2., … в ячейке результата строго по порядку строк в шапке (V_PROF), без подстановки «чужой» строки реестра;
 - Б / PP / СИЗ: по заголовку блока; несколько слотов — разные строки реестра с той же программой.
+- один дополняемый файл: при нескольких подходящих строках по работнику берётся самая свежая
+  («Дата проверки», иначе более поздняя строка в файле).
 """
 
 from __future__ import annotations
@@ -232,6 +235,24 @@ def _narrow_rows_by_employee_profession(
     return [r for r in rows if _score_profession_match(prof, r.position) > 0]
 
 
+def _doc_date_sort_key(doc_date: str) -> float:
+    """Ключ свежести по «Дата проверки»: больше = новее. Пустая/неразобранная дата → 0."""
+    s = (doc_date or "").strip()
+    if not s:
+        return 0.0
+    # Excel datetime, уже приведённый _cell_str к ДД.ММ.ГГГГ [ЧЧ:ММ:СС]
+    head = s.split()[0] if s else s
+    for fmt in ("%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(head, fmt).timestamp()
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
 @dataclass
 class TrainedRegistryRow:
     fio: str
@@ -241,6 +262,8 @@ class TrainedRegistryRow:
     registry_num: str
     doc_date: str
     position: str = ""
+    # Порядок строки в файле (1…): при равной дате предпочтительнее более поздняя (дописанная).
+    source_row: int = 0
 
 
 def _build_registry_lookup_indexes(
@@ -325,6 +348,7 @@ class TrainedRegistryIndex:
         """
         Для каждой подсказки по порядку (строка шапки блока «В» 1, 2, … или слоты Б/ПП/СИЗ)
         выбирается лучшая неиспользованная строка реестра с ненулевым совпадением программы.
+        При равном совпадении — более свежая «Дата проверки», иначе более поздняя строка файла.
         Для блока «Б» при require_profession_for_registry учитываются только строки с совпадением
         «Должность» в реестре; для ПП/СИЗ/«В» должность лишь различает равные совпадения по программе.
         """
@@ -334,7 +358,8 @@ class TrainedRegistryIndex:
         for hint in hints:
             hint = (hint or "").strip()
             best_i = -1
-            best_key = (-1, -1)
+            # программа → должность → дата проверки → порядок строки в дополняемом файле
+            best_key = (-1, -1, -1.0, -1)
             for i, row in enumerate(remaining):
                 sc = _score_program_match(hint, row.program) if hint else 0
                 if sc <= 0:
@@ -342,7 +367,12 @@ class TrainedRegistryIndex:
                 pb = _score_profession_match(emp_prof, row.position) if emp_prof else 0
                 if emp_prof and require_profession_for_registry and pb <= 0:
                     continue
-                key = (sc, pb)
+                key = (
+                    sc,
+                    pb,
+                    _doc_date_sort_key(row.doc_date),
+                    int(row.source_row or 0),
+                )
                 if key > best_key:
                     best_key = key
                     best_i = i
@@ -485,6 +515,7 @@ def load_trained_registry_index(path: Path | None) -> TrainedRegistryIndex | Non
                     registry_num=reg,
                     doc_date=d,
                     position=pos,
+                    source_row=r,
                 )
             )
         if not rows:

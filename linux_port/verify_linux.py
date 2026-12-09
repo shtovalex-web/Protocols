@@ -2,8 +2,10 @@
 """
 Проверка Linux-копии (linux_port/app/).
 
-  python linux_port/verify_linux.py              — ruff + импорты + запуск main.py
+  python linux_port/verify_linux.py              — ruff + импорты + запуск
   python linux_port/verify_linux.py --no-launch — только ruff и импорты
+
+Канон 1.6+: Qt (main_qt.py / ui_pyside6). tk protocol_ui не требуется в комплекте.
 """
 
 from __future__ import annotations
@@ -50,15 +52,33 @@ def smoke_imports() -> None:
     import employees_io  # noqa: F401
     import protocol_db  # noqa: F401
     from protocol_docx import build_filled_protocol_document  # noqa: F401
-    from protocol_output import cyrillic_ttf_candidates, _libreoffice_executable  # noqa: F401
-    from protocol_ui import ProtocolApp  # noqa: F401
+    from protocol_output import _libreoffice_executable, cyrillic_ttf_candidates  # noqa: F401
 
+    qt_ok = False
+    if (APP / "main_qt.py").is_file() and (APP / "ui_pyside6").is_dir():
+        import PySide6  # noqa: F401
+        from ui_pyside6.app.mvp_controller import ProtocolMvpController  # noqa: F401
+        from ui_pyside6.app.services.forms_catalog import FormsCatalog  # noqa: F401
+
+        qt_ok = True
+
+    # tk protocol_ui тянет archive/ — в Linux-комплекте его нет; не требуем
     print("Импорты Linux-копии: OK")
-    print(f"  LibreOffice в PATH: {_libreoffice_executable() or 'не найден (нормально на Windows)'}")
+    print(f"  Qt (main_qt/ui_pyside6): {'да' if qt_ok else 'нет'}")
+    print(
+        f"  LibreOffice в PATH: {_libreoffice_executable() or 'не найден (нормально на Windows)'}"
+    )
+    if not qt_ok and not (APP / "main.py").is_file():
+        raise SystemExit("Нет ни main_qt.py/ui_pyside6, ни main.py в app/")
 
 
 def launch_app() -> None:
-    subprocess.run([sys.executable, str(APP / "main.py")], cwd=str(APP), check=False)
+    entry = APP / "main_qt.py"
+    if not entry.is_file():
+        entry = APP / "main.py"
+    if not entry.is_file():
+        raise SystemExit(f"Нет точки входа в {APP}")
+    subprocess.run([sys.executable, str(entry)], cwd=str(APP), check=False)
 
 
 def main() -> int:
@@ -68,7 +88,7 @@ def main() -> int:
     if no_launch:
         print("verify_linux: OK (--no-launch)")
         return 0
-    print("Запуск main.py...")
+    print(f"Запуск {(APP / 'main_qt.py').name if (APP / 'main_qt.py').is_file() else 'main.py'}...")
     launch_app()
     return 0
 

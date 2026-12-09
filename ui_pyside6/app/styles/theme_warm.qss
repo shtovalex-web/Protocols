@@ -1,0 +1,217 @@
+/* ProtocolOOT Qt — схема warm */
+QMainWindow, QDialog {
+    background-color: #FFF8F0;
+    color: #BF360C;
+    font-size: 13px;
+}
+
+QMenuBar {
+    background-color: #FFE0B2;
+    color: #BF360C;
+    padding: 4px;
+    border-bottom: 1px solid #FFCC80;
+}
+
+QMenuBar::item:selected {
+    background-color: #FFCC80;
+}
+
+QMenu {
+    background-color: #FFF3E0;
+    border: 1px solid #FFCC80;
+}
+
+QMenu::item:selected {
+    background-color: #FFCC80;
+}
+
+QGroupBox {
+    background-color: #FFF3E0;
+    border: 1px solid #FFCC80;
+    border-radius: 8px;
+    /* Title рисуется в margin; дети — ниже (см. make_section + spacer) */
+    margin-top: 14px;
+    padding: 8px 10px 10px 10px;
+    font-weight: 600;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 12px;
+    padding: 0 6px;
+    color: #E65100;
+}
+
+QWidget#groupBoxTopSpacer {
+    background: transparent;
+    border: none;
+    min-height: 14px;
+    max-height: 20px;
+}
+
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox {
+    background-color: #FFF8F0;
+    border: 1px solid #FFCC80;
+    border-radius: 6px;
+    padding: 8px 10px;
+    min-height: 28px;
+    selection-background-color: #FFCC80;
+    color: #212121;
+}
+
+QLineEdit[role="date"] {
+    background-color: #FFFDE7;
+}
+
+QComboBox {
+    padding-right: 24px;
+}
+
+QComboBox::drop-down {
+    width: 22px;
+    border: none;
+}
+
+QListWidget {
+    background-color: #FFF3E0;
+    border: 1px solid #FFCC80;
+    border-radius: 8px;
+    padding: 4px;
+    outline: none;
+}
+
+QListWidget::item {
+    padding: 6px 8px;
+    border-radius: 4px;
+}
+
+QListWidget::item:selected {
+    background-color: #FFCC80;
+    color: #E65100;
+}
+
+QListWidget::item:hover {
+    background-color: #FFCC80;
+}
+
+QCheckBox {
+    spacing: 8px;
+    color: #BF360C;
+    padding: 2px 0;
+}
+
+QPushButton {
+    background-color: #FFE0B2;
+    border: 1px solid #FFCC80;
+    border-radius: 8px;
+    padding: 8px 18px;
+    color: #BF360C;
+    min-height: 34px;
+    font-size: 13px;
+}
+
+/* Всплывающие окна: компактнее кнопки, поля/таблицы без изменений */
+QDialog QPushButton,
+QMessageBox QPushButton,
+QDialogButtonBox QPushButton {
+    padding: 4px 12px;
+    min-height: 26px;
+    font-size: 12px;
+    border-radius: 6px;
+}
+
+QPushButton:hover {
+    background-color: #FFCC80;
+    border-color: #BF360C;
+}
+
+QPushButton:pressed {
+    background-color: #FFB74D;
+}
+
+QPushButton:disabled {
+    background-color: #E0E0E0;
+    color: #9E9E9E;
+    border-color: #FFCC80;
+}
+
+QPushButton#primaryButton {
+    background-color: #E65100;
+    color: #FFFFFF;
+    border: 1px solid #E65100;
+    font-weight: 600;
+}
+
+QPushButton#primaryButton:hover {
+    background-color: #BF360C;
+    border-color: #BF360C;
+}
+
+QPushButton#primaryButton:disabled {
+    background-color: #E0E0E0;
+    color: #9E9E9E;
+    border-color: #FFCC80;
+    font-weight: 600;
+}
+
+QPushButton#dangerButton {
+    background-color: #C62828;
+    color: #FFFFFF;
+    border: 1px solid #C62828;
+    font-weight: 600;
+}
+
+QPushButton#dangerButton:hover {
+    background-color: #B71C1C;
+    border-color: #B71C1C;
+}
+
+QPushButton#dangerButton:disabled {
+    background-color: #E0E0E0;
+    color: #9E9E9E;
+    border-color: #FFCC80;
+}
+
+QLabel#hintLabel {
+    color: #E65100;
+    font-weight: 400;
+    font-size: 12px;
+}
+
+QTabWidget::pane {
+    border: 1px solid #FFCC80;
+    border-radius: 8px;
+    background: #FFF3E0;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background: #FFE0B2;
+    color: #BF360C;
+    border: 1px solid #FFCC80;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 8px 14px;
+    margin-right: 2px;
+}
+
+QTabBar::tab:selected {
+    background: #FFF3E0;
+    font-weight: 600;
+}
+
+QTabBar::tab:hover {
+    background: #FFCC80;
+}
+
+QStatusBar {
+    background: #FFE0B2;
+    color: #E65100;
+}
+
+QScrollArea {
+    border: none;
+    background: transparent;
+}

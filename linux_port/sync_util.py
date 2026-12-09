@@ -12,14 +12,20 @@ from pathlib import Path
 COPY_DIRS = (
     "ProtocolOHT_next",
     "bundle",
+    "desktop_updater",
+    "ui_pyside6",
 )
 
 COPY_ROOT_FILES = (
     "main.py",
+    "main_qt.py",
     "app_paths.py",
+    "dist_package_layout.py",
+    "icon_assets.py",
     "bundle_integration.py",
     "clipboard_ui.py",
     "commission_admin.py",
+    "commission_admin_ui.py",
     "docx_template_protection.py",
     "employees_io.py",
     "excel_data_cache.py",
@@ -30,6 +36,7 @@ COPY_ROOT_FILES = (
     "programs_v_prof.py",
     "russian_genitive.py",
     "v_prof_combinations.py",
+    "v_prof_combinations_core.py",
     "v_program_registry_match.py",
     "educated_person_import_v1.0.9.xsd",
 )

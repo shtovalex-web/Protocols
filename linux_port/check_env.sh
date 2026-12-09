@@ -100,13 +100,19 @@ else
   _fail "Модуль venv" "sudo apt install python3-venv"
 fi
 
-# 5. tkinter (для того же Python, что пойдёт в venv)
-if "$BUILD_PYTHON" -c "import tkinter" 2>/dev/null; then
-  _ok "tkinter ($BUILD_PYTHON)"
-elif is_altlinux; then
-  _fail "tkinter" "sudo apt install python3-modules-tkinter (и python3.11 для сборки)"
+# 5. PySide6 (Qt onedir) — после venv; до install_deps допускается skip
+if [[ -f "$VENV_DIR/bin/python" ]] && "$VENV_DIR/bin/python" -c "import PySide6" 2>/dev/null; then
+  _ok "PySide6 (venv)"
+elif "$BUILD_PYTHON" -c "import PySide6" 2>/dev/null; then
+  _ok "PySide6 ($BUILD_PYTHON)"
 else
-  _fail "tkinter" "sudo apt install python3-tk"
+  _skip "PySide6" "после ./install_deps.sh (pip install PySide6)"
+fi
+# tkinter — только для legacy --legacy-tk
+if "$BUILD_PYTHON" -c "import tkinter" 2>/dev/null; then
+  _ok "tkinter ($BUILD_PYTHON, optional legacy)"
+else
+  _skip "tkinter" "нужен только для ./build.sh с --legacy-tk"
 fi
 
 # 6. objdump
@@ -146,9 +152,19 @@ else
 fi
 
 # 9–11. Файлы
-if [[ -f "$APP_DIR/main.py" ]]; then _ok "app/main.py"; else _fail "app/main.py" "pack_linux_build.py или prepare.py"; fi
+if [[ -f "$APP_DIR/main_qt.py" ]]; then _ok "app/main_qt.py"; else _fail "app/main_qt.py" "pack_linux_build.py или prepare.py"; fi
+if [[ -d "$APP_DIR/ui_pyside6" ]]; then _ok "app/ui_pyside6"; else _fail "app/ui_pyside6" "pack_linux_build.py или prepare.py"; fi
 if [[ -f "$RELEASE_SCRIPT" ]]; then _ok "release/build_release_linux.py"; else _fail "release/build_release_linux.py" "git pull / pack"; fi
-if [[ -f "$KIT_ROOT/release/protocol_oot_linux.spec" ]]; then _ok "release/protocol_oot_linux.spec"; else _fail "release/protocol_oot_linux.spec" "нет в комплекте"; fi
+if [[ -f "$KIT_ROOT/release/protocol_oot_linux_qt.spec" ]]; then
+  _ok "release/protocol_oot_linux_qt.spec"
+else
+  _fail "release/protocol_oot_linux_qt.spec" "нет в комплекте"
+fi
+if [[ -f "$KIT_ROOT/release/protocol_oot_linux.spec" ]]; then
+  _ok "release/protocol_oot_linux.spec (legacy tk)"
+else
+  _skip "protocol_oot_linux.spec" "нужен только для --legacy-tk"
+fi
 
 # 12. CRLF
 CRLF_FOUND=""

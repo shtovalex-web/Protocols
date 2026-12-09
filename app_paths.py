@@ -39,13 +39,57 @@ def application_error_log_path() -> Path:
 
 
 def _dir_has_bundle_marker(folder: Path) -> bool:
-    return any((folder / name).is_file() for name in _BUNDLE_MARKERS)
+    if any((folder / name).is_file() for name in _BUNDLE_MARKERS):
+        return True
+    # Упорядоченный комплект: бланки в templates/ или forms_qt/<версия>/
+    for sub in ("templates", "forms_qt"):
+        nested = folder / sub
+        if not nested.is_dir():
+            continue
+        if any((nested / name).is_file() for name in _BUNDLE_MARKERS):
+            return True
+        try:
+            for child in nested.iterdir():
+                if child.is_dir() and any(
+                    (child / name).is_file() for name in _BUNDLE_MARKERS
+                ):
+                    return True
+        except OSError:
+            continue
+    return False
 
 
 def _first_dir_with_marker(candidates: list[Path]) -> Path | None:
     for folder in candidates:
         if folder.is_dir() and _dir_has_bundle_marker(folder):
             return folder
+    return None
+
+
+def iter_bundle_file_candidates(name: str) -> list[Path]:
+    """Возможные пути к файлу комплекта (корень data/, docs/, templates/)."""
+    base = application_bundle_dir()
+    out = [base / name]
+    for sub in ("docs", "templates"):
+        out.append(base / sub / name)
+    # forms_qt/<версия>/name
+    forms = base / "forms_qt"
+    if forms.is_dir():
+        try:
+            for child in forms.iterdir():
+                if child.is_dir():
+                    out.append(child / name)
+        except OSError:
+            pass
+        out.append(forms / name)
+    return out
+
+
+def find_bundle_file(name: str) -> Path | None:
+    """Первый существующий файл комплекта по имени."""
+    for path in iter_bundle_file_candidates(name):
+        if path.is_file():
+            return path
     return None
 
 

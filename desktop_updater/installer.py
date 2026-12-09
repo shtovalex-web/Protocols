@@ -309,6 +309,14 @@ def _launch_updated_exe_windows(exe_path: Path, *, cwd: str) -> bool:
     return _shell_execute(exe_path, cwd=cwd)
 
 
+def _subprocess_no_window_kwargs() -> dict[str, int]:
+    """Скрыть консоль дочернего процесса (для windowed / noconsole сборок)."""
+    if sys.platform != "win32":
+        return {}
+    flag = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    return {"creationflags": flag}
+
+
 def _launch_updated_exe_subprocess(exe_path: Path, *, cwd: str) -> None:
     subprocess.Popen(
         [str(exe_path)],
@@ -317,6 +325,7 @@ def _launch_updated_exe_subprocess(exe_path: Path, *, cwd: str) -> None:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        **_subprocess_no_window_kwargs(),
     )
 
 
